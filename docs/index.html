@@ -29,16 +29,18 @@
 </head>
 <body>
 <header>
-  <div id="syms"></div>
-  <label>踰붿쐞 짹<input id="range" type="number" value="12" min="3" max="40" style="width:52px"> ?됱궗媛</label>
-  <label>媛깆떊(珥? <input id="interval" type="number" value="2" min="1" max="30" style="width:46px"></label>
-  <label>?꾨줉??<input id="proxy" value="http://127.0.0.1:8791" style="width:170px"></label>
-  <button id="toggle">???쇱떆?뺤?</button>
-  <span id="status">?곌껐 以묅?/span>
+  <input id="search" placeholder="종목 검색 (예: TSLA, NVDA, SPX) + Enter" style="width:260px" autocomplete="off">
+  <button id="add">추가</button>
+  <div id="chips"></div>
+  <label>범위 ±<input id="range" type="number" value="12" min="3" max="40" style="width:52px"> 행사가</label>
+  <label>갱신(초) <input id="interval" type="number" value="2" min="1" max="30" style="width:46px"></label>
+  <label>프록시 <input id="proxy" value="http://127.0.0.1:8791" style="width:170px"></label>
+  <button id="toggle">⏸ 일시정지</button>
+  <span id="status">연결 중…</span>
 </header>
 <div id="err"></div>
 <div id="out"></div>
-<div class="note">?몃???= Webull??洹몃┃?ㅻ? ??以섏꽌 Black-Scholes濡?怨꾩궛??異붿젙移? ?ъ옄 ?먮떒???꾨떂.</div>
+<div class="note">노란색 = Webull이 그릭스를 안 줘서 Black-Scholes로 계산한 추정치. 투자 판단용 아님.</div>
 <script src="app.js"></script>
 </body>
 </html>

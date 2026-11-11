@@ -1,20 +1,20 @@
-﻿# Zeroday ??0DTE Live Greeks
+﻿# Zeroday – 0DTE Live Greeks
 
-Webull ?ㅼ떆媛??듭뀡 ?쒖꽭(OPRA)瑜??뱀뿉???ㅼ떆媛?洹몃┃?ㅼ? ?④퍡 蹂대뒗 ??쒕낫??
+Webull 실시간 옵션 시세(OPRA)를 웹에서 실시간 그릭스와 함께 보는 대시보드. 상단 검색창에 종목(TSLA, NVDA, SPX …)을 입력해 추가/삭제.
 
 ```
-[GitHub Pages: docs/]  --fetch-->  [??PC: server/server.py (localhost:8791)]  -->  Webull OpenAPI
+[GitHub Pages: docs/]  --fetch-->  [내 PC: server/server.py (localhost:8791)]  -->  Webull OpenAPI
 ```
-API ?ㅻ뒗 ??PC??`server/.env`?먮쭔 ?덇퀬 GitHub?먮뒗 ?щ씪媛吏 ?딆쓬.
+API 키는 내 PC의 `server/.env`에만 있고 GitHub에는 올라가지 않음.
 
-## ?ㅽ뻾
+## 실행
 1. `pip install webull-openapi-python-sdk`
-2. `server/.env.example` ??`server/.env` 蹂듭궗 ??Webull OpenAPI app key/secret ?낅젰
-3. `python server/server.py`  (泥섏쓬??Webull ?깆뿉??2FA ?뱀씤???꾩슂?????덉쓬)
-   - ???놁씠 UI留?蹂대젮硫?`python server/server.py --mock`
-4. ?? GitHub Pages 二쇱냼(Settings ??Pages ??`main` / `/docs`) ?먮뒗 濡쒖뺄 `docs/index.html`
+2. `server/.env.example` → `server/.env` 복사 후 Webull OpenAPI app key/secret 입력
+3. `python server/server.py`  (처음엔 Webull 앱에서 2FA 승인이 필요할 수 있음)
+   - 키 없이 UI만 보려면 `python server/server.py --mock`
+4. 웹: GitHub Pages 주소(Settings → Pages → `main` / `/docs`) 또는 로컬 `docs/index.html`
 
-## 李멸퀬
-- 0DTE ?щ낵? ?ㅻ뒛(?댁슃 湲곗?) 留뚭린 OCC ?щ낵??ATM 짹N ?됱궗媛濡??앹꽦 (SPX??`SPXW`).
-- Webull ?묐떟??洹몃┃?ㅺ? ?덉쑝硫?洹멸쾬???ъ슜, ?놁쑝硫?mid 媛寃⑹뿉??IV瑜???궛??Black-Scholes濡?怨꾩궛(?몃????쒖떆).
-- ?묐떟 ?꾨뱶媛 ?ㅻⅤ硫?`http://127.0.0.1:8791/api/raw?symbols=<OCC?щ낵>` 濡??먮낯 ?뺤씤.
+## 참고
+- 0DTE 심볼은 오늘(뉴욕 기준) 만기 OCC 심볼을 ATM ±N 행사가로 생성 (SPX→`SPXW`, NDX→`NDXP`, RUT→`RUTW`). 0DTE가 없는 종목은 "데이터 없음"으로 표시.
+- Webull 응답에 그릭스가 있으면 그것을 사용, 없으면 mid 가격에서 IV를 역산해 Black-Scholes로 계산(노란색 표시).
+- 응답 필드가 다르면 `http://127.0.0.1:8791/api/raw?symbols=<OCC심볼>` 로 원본 확인.
