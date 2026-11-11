@@ -149,6 +149,11 @@ async function probeExpiries() {
   const gen = ++state.gen;
   const name = state.symbol;
   const dates = candidateDates();
+  const ck = "exp:" + name + ":" + dates[0];
+  try { // reuse a probe made within the last 10 minutes (saves ~20 requests per symbol switch)
+    const c = JSON.parse(localStorage.getItem(ck) || "null");
+    if (c && Date.now() - c.t < 600000) { fillExpiry(c.d); return; }
+  } catch (e) { /* ignore */ }
   const s0 = await getSpot(name, dates[0]);
   if (!s0) { fillExpiry(dates); return; }
   const cfg = cfgOf(name, s0.spot);
@@ -161,6 +166,7 @@ async function probeExpiries() {
   }));
   if (gen !== state.gen) return;
   const found = hits.filter(Boolean);
+  if (found.length) localStorage.setItem(ck, JSON.stringify({ t: Date.now(), d: found }));
   fillExpiry(found.length ? found : dates);
 }
 function fillExpiry(dates) {
@@ -172,7 +178,7 @@ function fillExpiry(dates) {
 }
 
 async function tick() {
-  if (state.busy || !state.expiry) return;
+  if (state.busy || !state.expiry || document.hidden) return; // don't poll Webull from a background tab
   state.busy = true;
   const name = state.symbol, date = state.expiry;
   $("err").textContent = "";
@@ -421,5 +427,6 @@ function schedule() {
 }
 
 $("symbol").value = state.symbol;
+document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
 probeExpiries();
 schedule();

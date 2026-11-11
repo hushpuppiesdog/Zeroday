@@ -208,6 +208,23 @@ def chat(body):
 
 # ----------------------------------------------------------------------- http
 PROVIDER = None
+_CACHE = {}  # key -> (expires_at, value); protects Webull rate limits when several tabs poll
+_CACHE_LOCK = __import__("threading").Lock()
+
+
+def cached(key, ttl, fn):
+    now = time.time()
+    with _CACHE_LOCK:
+        hit = _CACHE.get(key)
+        if hit and hit[0] > now:
+            return hit[1]
+        if len(_CACHE) > 500:
+            for k in [k for k, v in _CACHE.items() if v[0] <= now]:
+                del _CACHE[k]
+    val = fn()
+    with _CACHE_LOCK:
+        _CACHE[key] = (now + ttl, val)
+    return val
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -250,11 +267,13 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/health":
                 self._send(200, {"ok": True, "mock": isinstance(PROVIDER, MockProvider)})
             elif u.path == "/api/underlying":
-                self._send(200, {"symbol": q["symbol"], "price": PROVIDER.underlying(q["symbol"]),
-                                 "ts": time.time()})
+                sym = q["symbol"]
+                price = cached(("u", sym), 0.8, lambda: PROVIDER.underlying(sym))
+                self._send(200, {"symbol": sym, "price": price, "ts": time.time()})
             elif u.path == "/api/snapshots":
                 syms = [s for s in q["symbols"].split(",") if s]
-                self._send(200, {"rows": PROVIDER.snapshots(syms), "ts": time.time()})
+                rows = cached(("s", tuple(syms)), 0.8, lambda: PROVIDER.snapshots(syms))
+                self._send(200, {"rows": rows, "ts": time.time()})
             elif u.path == "/api/raw":  # debug: see Webull's untouched response
                 self._send(200, {"raw": PROVIDER.snapshots(q["symbols"].split(","), raw=True)})
             else:
