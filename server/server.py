@@ -171,6 +171,41 @@ class MockProvider:
         return rows
 
 
+# ----------------------------------------------------------------------- chat
+SYSTEM_PROMPT = """너는 0DTE(만기 당일) 옵션 '매수' 전용 한국어 도우미다. 사용자는 옵션을 매수만 한다.
+아래 [실시간 컨텍스트]에 있는 현재 시세·그릭스·지수/프리미엄 흐름을 근거로 답하라. 데이터에 없는 건 지어내지 말고 없다고 말하라.
+답변 규칙: 핵심 결론을 먼저, 그다음 이유를 델타·감마·세타·베가(IV) 관점으로 짧게. 가능하면 컨텍스트의 실제 숫자를 인용.
+예) '지수는 흘렀는데 프리미엄이 안 빠짐' 질문이면 ATM 스트래들·IV 흐름을 보고 IV 상승/감마/호가 스프레드/풋 델타 효과 중 무엇이 맞는지 판단.
+간결하게(대략 10줄 이내), 마지막에 투자 권유가 아님을 길게 반복하지 말고 필요할 때만 한 줄로 언급."""
+
+
+def chat(body):
+    key = os.environ.get("GEMINI_API_KEY")
+    if not key:
+        raise RuntimeError("server/.env 에 GEMINI_API_KEY 를 넣고 서버를 재시작하세요 (https://aistudio.google.com/apikey)")
+    model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+    contents = [{"role": "user" if m.get("role") == "user" else "model", "parts": [{"text": m.get("text", "")}]}
+                for m in body.get("messages", [])]
+    payload = {
+        "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT + "\n\n[실시간 컨텍스트]\n" + body.get("context", "")}]},
+        "contents": contents,
+    }
+    import urllib.request
+    import urllib.error
+    req = urllib.request.Request(
+        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json", "x-goog-api-key": key},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            res = json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"Gemini {e.code}: {e.read().decode()[:300]}")
+    parts = res["candidates"][0]["content"]["parts"]
+    return "".join(p.get("text", "") for p in parts)
+
+
 # ----------------------------------------------------------------------- http
 PROVIDER = None
 
@@ -188,7 +223,25 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_OPTIONS(self):
-        self._send(204, {})
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Private-Network", "true")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_POST(self):
+        u = urlparse(self.path)
+        try:
+            n = int(self.headers.get("Content-Length", 0))
+            body = json.loads(self.rfile.read(n) or b"{}")
+            if u.path == "/api/chat":
+                self._send(200, {"reply": chat(body)})
+            else:
+                self._send(404, {"error": "not found"})
+        except Exception as e:  # noqa: BLE001
+            self._send(500, {"error": str(e)})
 
     def do_GET(self):
         u = urlparse(self.path)
