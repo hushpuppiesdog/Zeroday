@@ -96,6 +96,16 @@ function bsGreeks(cp, S, K, T, v) {
   };
 }
 
+// ITM probability, Webull style: lognormal N(d2) with the option's own IV.
+// Calibrated against Webull's chain screenshot: they use whole calendar days (0D counts as 1 day, T = days/365)
+// rather than the time left until the close (this reproduced Webull's 59.06% / 50.35% / 52.01% within ~0.3pp).
+function probItm(cp, S, K, date, iv) {
+  const days = Math.max(Math.round((Date.parse(date) - Math.floor(nyNow() / 86400000) * 86400000) / 86400000), 1);
+  const T = days / 365, sq = iv * Math.sqrt(T);
+  const d2 = (Math.log(S / K) + (R - 0.5 * iv * iv) * T) / sq;
+  return cp === "C" ? cdf(d2) : cdf(-d2);
+}
+
 // ---------- API
 async function api(path, opts) {
   const r = await fetch($("proxy").value.replace(/\/$/, "") + path, opts);
@@ -231,7 +241,7 @@ function leg(cp, d, K, T) {
   const price = row.last != null ? row.last : mid;
   return {
     row, mid, iv, ivEst, delta: pick("delta"), gamma: pick("gamma"), theta: pick("theta"), vega: pick("vega"),
-    itm: calc.itm, turn: row.volume != null && price != null ? row.volume * price * MULT : null,
+    itm: iv ? probItm(cp, d.spot, K, d.date, iv) : null, turn: row.volume != null && price != null ? row.volume * price * MULT : null,
     margin: row.ask != null ? row.ask * MULT : null, // long option: pay ask x 100, no extra margin
   };
 }
@@ -340,7 +350,7 @@ function render() {
   $("info").innerHTML = `<span><b>${d.name}</b> ${fx(d.spot)} <small>(${d.src})</small></span><span>만기 <b>${dayLabel(d.date)}</b></span>
     <span>잔여 <b>${fx(T * 365 * 24, 1)}h</b></span><span>OCC 루트 <b>${d.root}</b></span>
     ${any ? "" : '<span style="color:var(--r)">이 만기에 옵션 데이터 없음</span>'}`;
-  $("note").innerHTML = "필요금액(매수) = 매도호가 × 100 (롱 옵션은 프리미엄 전액, 추가 증거금 없음). ★ = 어드바이저 추천 행사가. 기울임(흐린 글씨) = Webull이 값을 주지 않아 Black-Scholes로 계산한 추정치. ITM%는 위험중립 확률 N(d2). 거래대금 = 거래량 × 최근가 × 100.";
+  $("note").innerHTML = "필요금액(매수) = 매도호가 × 100 (롱 옵션은 프리미엄 전액, 추가 증거금 없음). ★ = 어드바이저 추천 행사가. 기울임(흐린 글씨) = Webull이 값을 주지 않아 Black-Scholes로 계산한 추정치. ITM%는 Webull 방식(로그정규 N(d2), 해당 옵션 IV, 0D는 1일=1/365년)으로 계산한 이론값. 거래대금 = 거래량 × 최근가 × 100.";
 }
 
 // ---------- chatbot
