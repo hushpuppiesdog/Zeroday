@@ -1,0 +1,44 @@
+﻿<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>0DTE Live Greeks</title>
+<style>
+  :root { --bg:#0e1116; --panel:#171b22; --line:#262c36; --tx:#d7dde6; --mut:#7d8794; --g:#2ecc71; --r:#ff5d5d; --atm:#2a3140; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--tx); font:13px/1.4 ui-monospace,Consolas,monospace; }
+  header { display:flex; flex-wrap:wrap; gap:14px; align-items:center; padding:10px 16px; background:var(--panel); border-bottom:1px solid var(--line); position:sticky; top:0; z-index:5; }
+  header label { color:var(--mut); }
+  select,input,button { background:#0e1116; color:var(--tx); border:1px solid var(--line); border-radius:4px; padding:4px 8px; font:inherit; }
+  button { cursor:pointer; } button.on { background:#1f6feb; border-color:#1f6feb; }
+  #status { margin-left:auto; color:var(--mut); } #status.ok { color:var(--g); } #status.err { color:var(--r); }
+  .sym-block { margin:14px 16px; background:var(--panel); border:1px solid var(--line); border-radius:6px; overflow:auto; }
+  .sym-head { display:flex; gap:20px; padding:10px 12px; border-bottom:1px solid var(--line); align-items:baseline; flex-wrap:wrap; }
+  .sym-head h2 { margin:0; font-size:16px; } .sym-head span { color:var(--mut); } .sym-head b { color:var(--tx); }
+  table { border-collapse:collapse; width:100%; min-width:1000px; }
+  th,td { padding:3px 8px; text-align:right; border-bottom:1px solid #1d222b; white-space:nowrap; }
+  th { color:var(--mut); font-weight:normal; position:sticky; top:0; background:var(--panel); }
+  td.k { text-align:center; font-weight:bold; background:#1b2029; }
+  tr.atm td { background:var(--atm); } tr.atm td.k { background:#3a4560; }
+  tr.itm-c td.c, tr.itm-p td.p { background:rgba(46,204,113,.06); }
+  .est { color:#c9a227; } .sep { border-left:2px solid var(--line); }
+  #err { color:var(--r); padding:8px 16px; white-space:pre-wrap; }
+  .note { color:var(--mut); padding:6px 16px 20px; }
+</style>
+</head>
+<body>
+<header>
+  <div id="syms"></div>
+  <label>踰붿쐞 짹<input id="range" type="number" value="12" min="3" max="40" style="width:52px"> ?됱궗媛</label>
+  <label>媛깆떊(珥? <input id="interval" type="number" value="2" min="1" max="30" style="width:46px"></label>
+  <label>?꾨줉??<input id="proxy" value="http://127.0.0.1:8791" style="width:170px"></label>
+  <button id="toggle">???쇱떆?뺤?</button>
+  <span id="status">?곌껐 以묅?/span>
+</header>
+<div id="err"></div>
+<div id="out"></div>
+<div class="note">?몃???= Webull??洹몃┃?ㅻ? ??以섏꽌 Black-Scholes濡?怨꾩궛??異붿젙移? ?ъ옄 ?먮떒???꾨떂.</div>
+<script src="app.js"></script>
+</body>
+</html>
