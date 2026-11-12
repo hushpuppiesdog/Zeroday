@@ -311,7 +311,11 @@ function advise(d, T) {
     const val = (S) => Math.max(bsPrice(cp, S, K, Tnew, L.iv) - adj, 0);
     const rT = (val(target) - ask) / ask, rF = (val(d.spot) - ask) / ask, rA = (val(against) - ask) / ask;
     const ratio = rT / Math.max(-rF, 0.05);
-    out.push({ K, ask, cost: ask * MULT, delta: L.delta.v, rT, rF, rA, ratio, spreadPct: bid != null ? (ask - bid) / ask : null });
+    out.push({
+      K, ask, cost: ask * MULT,
+      delta: L.delta.v, theta: L.theta.v, gamma: L.gamma.v, itm: L.itm,
+      rT, rF, rA, ratio, spreadPct: bid != null ? (ask - bid) / ask : null,
+    });
   }
   const ok = out.filter((x) => x.rT >= want).sort((a, b) => b.ratio - a.ratio);
   return { cp, dir, hold, target, want, Tnew, ok, all: out, holdSel };
@@ -333,8 +337,10 @@ function renderAdvisor(d, T) {
   }
   state.recList = rows;
   $("advOut").innerHTML = `<div>${head}</div><div class="hl">${hl}</div>
-    <table><thead><tr><th>행사가</th><th>매도호가</th><th>필요금액</th><th>델타</th><th>목표 도달 시</th><th>지수 변동 없을 때</th><th>반대로 절반 갈 때</th><th>손익비</th><th>스프레드</th></tr></thead><tbody>${
-    rows.map((x) => `<tr><td><b>${x.K}</b></td><td>${fx(x.ask)}</td><td>${money(x.cost)}</td><td>${fx(x.delta, 3)}</td>
+    <table><thead><tr><th>행사가</th><th>매도호가</th><th>필요금액</th><th>델타</th><th>세타</th><th>감마</th><th>ITM%</th><th>OTM%</th><th>목표 도달 시</th><th>지수 변동 없을 때</th><th>반대로 절반 갈 때</th><th>손익비</th><th>스프레드</th></tr></thead><tbody>${
+    rows.map((x) => `<tr><td><b>${x.K}</b></td><td>${fx(x.ask)}</td><td>${money(x.cost)}</td>
+      <td>${fx(x.delta, 3)}</td><td>${fx(x.theta, 3)}</td><td>${fx(x.gamma, 4)}</td>
+      <td>${x.itm != null ? fx(x.itm * 100, 1) + "%" : "–"}</td><td>${x.itm != null ? fx((1 - x.itm) * 100, 1) + "%" : "–"}</td>
       <td class="${pcls(x.rT)}">${pct(x.rT)}</td><td class="${pcls(x.rF)}">${pct(x.rF)}</td><td class="${pcls(x.rA)}">${pct(x.rA)}</td>
       <td>${fx(x.ratio, 1)}</td><td>${x.spreadPct != null ? (x.spreadPct * 100).toFixed(1) + "%" : "–"}</td></tr>`).join("")}</tbody></table>
     <div class="small">가정: 현재 IV 유지, 보유시간만큼 세타 경과 후 Black-Scholes 재평가, 청산은 매수호가 근처(반스프레드 차감). 투자 권유 아님.</div>`;
