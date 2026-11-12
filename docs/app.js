@@ -22,6 +22,7 @@ const state = {
   bars: [], barSrc: "", liveChart: null, liveSeries: null,
   repDates: [], repPoints: [], repIdx: -1, replayFrame: null,
   repChart: null, repSeries: null, cmpA: null, cmpB: null,
+  repMode: "local", archiveIndex: null, archiveFrames: null,
 };
 
 function stepFor(price) { return price < 20 ? 0.5 : price < 600 ? 1 : 5; }
@@ -466,28 +467,54 @@ function renderTV() {
 }
 
 // ---------- Historical Replay & Peak Comparison
+function setRepDatesUI(dates, srcLabel) {
+  state.repDates = dates;
+  $("repDate").innerHTML = dates.length
+    ? dates.map((d) => `<option value="${d.ymd}">${d.ymd} (${d.count}건 · ${fx(d.min_spot)}~${fx(d.max_spot)})${srcLabel}</option>`).join("")
+    : '<option value="">저장된 기록 없음</option>';
+}
+
 async function loadReplayDates() {
   try {
     const res = await api("/api/history/dates?symbol=" + encodeURIComponent(state.symbol));
-    state.repDates = res.dates || [];
-    $("repDate").innerHTML = state.repDates.length
-      ? state.repDates.map((d) => `<option value="${d.ymd}">${d.ymd} (${d.count}건 · ${fx(d.min_spot)}~${fx(d.max_spot)})</option>`).join("")
-      : '<option value="">저장된 기록 없음</option>';
-    if (state.repDates.length) await loadReplayPoints();
+    state.repMode = "local";
+    setRepDatesUI(res.dates || [], "");
+    if (state.repDates.length) { await loadReplayPoints(); return; }
+  } catch (e) { /* fall back to GitHub Pages static archive */ }
+  try {
+    const r = await fetch("./data/index.json", { cache: "no-store" });
+    if (!r.ok) throw new Error("no archive");
+    state.archiveIndex = await r.json();
+    state.repMode = "archive";
+    const list = (state.archiveIndex.symbols || {})[state.symbol] || [];
+    setRepDatesUI(list, " [GitHub]");
+    if (list.length) await loadReplayPoints();
     else { state.repPoints = []; $("repLabel").textContent = "저장된 기록 없음 (실시간 실행 중 자동 저장됩니다)"; }
   } catch (e) {
-    $("repLabel").textContent = "기록 조회 오류: " + (e.message || e);
+    state.repPoints = [];
+    $("repLabel").textContent = "저장된 기록 없음 (실시간 실행 중 자동 저장됩니다)";
   }
 }
 
 async function loadReplayPoints() {
   const ymd = $("repDate").value;
   if (!ymd) return;
-  const res = await api(`/api/history?symbol=${encodeURIComponent(state.symbol)}&ymd=${encodeURIComponent(ymd)}`);
-  // Ensure strictly increasing integer second keys for LightweightCharts
+  let rawPts = [];
+  if (state.repMode === "archive") {
+    const entry = state.repDates.find((d) => d.ymd === ymd);
+    if (!entry) return;
+    const r = await fetch("./data/" + entry.file, { cache: "no-store" });
+    const j = await r.json();
+    state.archiveFrames = j.frames || [];
+    rawPts = state.archiveFrames.map((fr, idx) => ({ id: idx, ts: fr.ts, spot: fr.spot, expiry: fr.expiry }));
+  } else {
+    state.archiveFrames = null;
+    const res = await api(`/api/history?symbol=${encodeURIComponent(state.symbol)}&ymd=${encodeURIComponent(ymd)}`);
+    rawPts = res.points || [];
+  }
   const pts = [];
   let prevT = 0;
-  for (const p of res.points || []) {
+  for (const p of rawPts) {
     const t = Math.max(Math.round(p.ts), prevT + 1);
     prevT = t;
     pts.push({ ...p, t });
@@ -569,6 +596,10 @@ function frameToData(fr) {
 async function fetchFrame(idx) {
   const p = state.repPoints[idx];
   if (!p) return null;
+  if (state.repMode === "archive" && state.archiveFrames) {
+    const fr = state.archiveFrames[p.id];
+    return fr ? frameToData(fr) : null;
+  }
   const res = await api("/api/history/frame?id=" + p.id);
   return frameToData(res.frame);
 }
@@ -693,6 +724,82 @@ $("autoLowHigh").onclick = async () => {
 };
 $("backLive").onclick = exitReplay;
 $("repBannerExit").onclick = exitReplay;
+
+function downloadCsv(filename, rows) {
+  const escCsv = (v) => {
+    const s = v == null ? "" : String(v);
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const csv = "\ufeff" + rows.map((r) => r.map(escCsv).join(",")).join("\r\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+$("exportChainCsv").onclick = () => {
+  const d = activeData();
+  if (!d) return alert("아직 체인 데이터가 없습니다.");
+  const T = yearsTo(d.date, d.nowMs || nyNow());
+  const out = [["종목", "만기", "현물지수", "행사가", "콜/풋", "매수호가", "매도호가", "중간가", "필요금액", "IV%", "델타", "감마", "세타", "베가", "ITM%", "OTM%", "거래량", "거래대금"]];
+  for (const K of d.strikes) {
+    for (const cp of ["C", "P"]) {
+      const L = leg(cp, d, K, T);
+      out.push([
+        d.name, d.date, d.spot, K, cp === "C" ? "콜" : "풋",
+        L.row.bid, L.row.ask, L.mid, L.margin,
+        L.iv ? (L.iv * 100).toFixed(2) : "", L.delta.v?.toFixed(4) ?? "", L.gamma.v?.toFixed(4) ?? "",
+        L.theta.v?.toFixed(4) ?? "", L.vega.v?.toFixed(4) ?? "",
+        L.itm != null ? (L.itm * 100).toFixed(2) : "", L.itm != null ? ((1 - L.itm) * 100).toFixed(2) : "",
+        L.row.volume, L.turn != null ? Math.round(L.turn) : "",
+      ]);
+    }
+  }
+  downloadCsv(`${d.name}_${d.date}_chain.csv`, out);
+};
+
+$("exportDayCsv").onclick = () => {
+  const ymd = $("repDate").value;
+  if (!ymd) return alert("내보낼 날짜 기록이 없습니다.");
+  if (state.repMode === "archive" && state.archiveFrames) {
+    const out = [["시각(로컬)", "뉴욕날짜", "종목", "만기", "현물지수", "옵션심볼", "콜/풋", "행사가", "매수호가", "매도호가", "최근가", "거래량", "미결제약정", "IV", "델타", "감마", "세타", "베가"]];
+    for (const fr of state.archiveFrames) {
+      const tStr = new Date(fr.ts * 1000).toLocaleString("sv-SE");
+      for (const r of fr.rows) {
+        const sym = r.symbol || "";
+        const cp = sym.length >= 15 ? sym.slice(-9, -8) : "";
+        const k = sym.length >= 15 ? parseInt(sym.slice(-8), 10) / 1000 : "";
+        out.push([tStr, fr.ymd, fr.symbol, fr.expiry, fr.spot, sym, cp, k, r.bid, r.ask, r.last, r.volume, r.oi, r.iv, r.delta, r.gamma, r.theta, r.vega]);
+      }
+    }
+    downloadCsv(`${state.symbol}_${ymd}.csv`, out);
+    return;
+  }
+  const base = location.port === "8791" ? "" : $("proxy").value.replace(/\/$/, "");
+  window.open(`${base}/api/history/export.csv?symbol=${encodeURIComponent(state.symbol)}&ymd=${encodeURIComponent(ymd)}`, "_blank");
+};
+
+$("openDataDir").onclick = async () => {
+  try {
+    const r = await api("/api/open-data-dir", { method: "POST", body: "{}" });
+    $("repLabel").textContent = "폴더 열림: " + r.dir;
+  } catch (e) {
+    window.open("https://github.com/hushpuppiesdog/Zeroday/tree/main/docs/data", "_blank");
+  }
+};
+
+$("syncGithub").onclick = async () => {
+  $("syncGithub").disabled = true;
+  $("repLabel").textContent = "GitHub docs/data/ 로 내보내고 푸시 중…";
+  try {
+    const r = await api("/api/history/sync", { method: "POST", body: "{}" });
+    $("repLabel").textContent = `✅ ${r.message} (${r.exported}개 날짜 · ${r.symbols.join(",")})`;
+  } catch (e) {
+    $("repLabel").textContent = "⚠️ 백업 오류: " + (e.message || e);
+  }
+  $("syncGithub").disabled = false;
+};
 $("setA").onclick = async () => {
   if (state.repIdx < 0) return;
   state.cmpA = await fetchFrame(state.repIdx);

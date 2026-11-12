@@ -83,6 +83,7 @@
   <label>갱신(초) <input id="interval" type="number" value="2" min="1" max="30" style="width:46px"></label>
   <label>프록시 <input id="proxy" value="http://127.0.0.1:8791" style="width:170px"></label>
   <button id="toggle">⏸</button>
+  <button id="exportChainCsv" title="현재 화면의 옵션 체인·그릭스를 엑셀용 CSV로 저장">📥 체인 CSV</button>
   <span id="recBadge"></span>
   <span id="status">연결 중…</span>
 </header>
@@ -131,6 +132,9 @@
         <button id="jumpLow">▼ 저점으로</button>
         <button id="jumpHigh">▲ 고점으로</button>
         <button id="autoLowHigh" class="on">⚡ 저점→고점 자동 비교</button>
+        <button id="exportDayCsv">📥 하루전체 CSV(엑셀)</button>
+        <button id="openDataDir">📂 데이터 폴더</button>
+        <button id="syncGithub">☁️ 깃허브 백업</button>
         <button id="backLive" class="warn hidden">🔴 실시간 복귀</button>
       </div>
       <div class="row">

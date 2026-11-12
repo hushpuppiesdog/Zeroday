@@ -8,13 +8,16 @@ GitHub Pages site just talks to http://localhost:8791.
     python server.py --record SPX    # also record SPX in background even if tab is closed
 """
 import argparse
+import csv
 import datetime as dt
+import io
 import json
 import math
 import mimetypes
 import os
 import random
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -24,7 +27,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DOCS_DIR = os.path.abspath(os.path.join(HERE, "..", "docs"))
+REPO_ROOT = os.path.abspath(os.path.join(HERE, ".."))
+DOCS_DIR = os.path.join(REPO_ROOT, "docs")
+DATA_DIR = os.path.join(DOCS_DIR, "data")
 DB_PATH = os.path.join(HERE, "history.db")
 
 
@@ -237,6 +242,92 @@ class HistoryStore:
                 "id": r[0], "ts": r[1], "ymd": r[2], "symbol": r[3],
                 "expiry": r[4], "spot": r[5], "src": r[6], "rows": json.loads(r[7]),
             }
+
+    def all_frames(self, symbol, ymd):
+        with self.lock:
+            cur = self.conn.execute(
+                "SELECT id, ts, ymd, symbol, expiry, spot, src, rows_json FROM frames WHERE symbol=? AND ymd=? ORDER BY ts ASC",
+                (symbol, ymd),
+            )
+            return [
+                {"id": r[0], "ts": r[1], "ymd": r[2], "symbol": r[3],
+                 "expiry": r[4], "spot": r[5], "src": r[6], "rows": json.loads(r[7])}
+                for r in cur.fetchall()
+            ]
+
+    def symbols(self):
+        with self.lock:
+            return [r[0] for r in self.conn.execute("SELECT DISTINCT symbol FROM frames ORDER BY symbol").fetchall()]
+
+
+def frames_to_csv_bytes(frames):
+    """Build UTF-8 BOM CSV bytes so Microsoft Excel opens Korean headers cleanly."""
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["시각(로컬)", "뉴욕날짜", "종목", "만기", "현물지수", "옵션심볼", "콜/풋", "행사가",
+                "매수호가", "매도호가", "최근가", "거래량", "미결제약정", "IV", "델타", "감마", "세타", "베가"])
+    for fr in frames:
+        t_str = dt.datetime.fromtimestamp(fr["ts"]).strftime("%Y-%m-%d %H:%M:%S")
+        for r in fr["rows"]:
+            sym = r.get("symbol") or ""
+            cp = sym[-9] if len(sym) >= 15 else ""
+            strike = int(sym[-8:]) / 1000 if len(sym) >= 15 and sym[-8:].isdigit() else ""
+            w.writerow([
+                t_str, fr["ymd"], fr["symbol"], fr["expiry"], fr["spot"], sym, cp, strike,
+                r.get("bid"), r.get("ask"), r.get("last"), r.get("volume"), r.get("oi"),
+                r.get("iv"), r.get("delta"), r.get("gamma"), r.get("theta"), r.get("vega"),
+            ])
+    return ("\ufeff" + buf.getvalue()).encode("utf-8")
+
+
+def downsample_minute(frames, limit=450):
+    if len(frames) <= limit:
+        return frames
+    buckets = {}
+    for fr in frames:
+        buckets[int(fr["ts"] // 60)] = fr
+    return [buckets[k] for k in sorted(buckets)]
+
+
+def export_archive(store, data_dir=DATA_DIR):
+    """Export SQLite history to docs/data/<SYMBOL>/<YMD>.json + .csv + index.json."""
+    os.makedirs(data_dir, exist_ok=True)
+    index = {"updated_at": time.time(), "symbols": {}}
+    exported = 0
+    for sym in store.symbols():
+        sym_dir = os.path.join(data_dir, sym)
+        os.makedirs(sym_dir, exist_ok=True)
+        entries = []
+        for d in store.dates(sym):
+            ymd = d["ymd"]
+            frames = downsample_minute(store.all_frames(sym, ymd))
+            if not frames:
+                continue
+            j_rel = f"{sym}/{ymd}.json"
+            c_rel = f"{sym}/{ymd}.csv"
+            with open(os.path.join(data_dir, j_rel), "w", encoding="utf-8") as f:
+                json.dump({"symbol": sym, "ymd": ymd, "frames": frames}, f, ensure_ascii=False, separators=(",", ":"))
+            with open(os.path.join(data_dir, c_rel), "wb") as f:
+                f.write(frames_to_csv_bytes(frames))
+            entries.append({**d, "count": len(frames), "file": j_rel, "csv": c_rel})
+            exported += 1
+        if entries:
+            index["symbols"][sym] = entries
+    with open(os.path.join(data_dir, "index.json"), "w", encoding="utf-8") as f:
+        json.dump(index, f, ensure_ascii=False, indent=2)
+    return {"exported": exported, "symbols": list(index["symbols"].keys()), "dir": data_dir}
+
+
+def git_sync_archive(store, data_dir=DATA_DIR):
+    info = export_archive(store, data_dir)
+    subprocess.run(["git", "-C", REPO_ROOT, "add", "docs/data"], check=True, capture_output=True, text=True)
+    diff = subprocess.run(["git", "-C", REPO_ROOT, "diff", "--cached", "--quiet"], capture_output=True)
+    if diff.returncode == 0:
+        return {**info, "pushed": False, "message": "변경된 과거 데이터 없음 (이미 최신)"}
+    msg = f"Archive market history ({ny_ymd()})"
+    subprocess.run(["git", "-C", REPO_ROOT, "commit", "-m", msg], check=True, capture_output=True, text=True)
+    subprocess.run(["git", "-C", REPO_ROOT, "push", "origin", "main"], check=True, capture_output=True, text=True)
+    return {**info, "pushed": True, "message": "GitHub docs/data/ 푸시 완료"}
 
 
 # ------------------------------------------------------------------ providers
@@ -527,6 +618,15 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(n) or b"{}")
             if u.path == "/api/chat":
                 self._send(200, {"reply": chat(body)})
+            elif u.path == "/api/history/export":
+                self._send(200, export_archive(STORE))
+            elif u.path == "/api/history/sync":
+                self._send(200, git_sync_archive(STORE))
+            elif u.path == "/api/open-data-dir":
+                os.makedirs(DATA_DIR, exist_ok=True)
+                if hasattr(os, "startfile"):
+                    os.startfile(DATA_DIR)
+                self._send(200, {"dir": DATA_DIR})
             else:
                 self._send(404, {"error": "not found"})
         except Exception as e:  # noqa: BLE001
@@ -565,6 +665,21 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(404, {"error": "frame not found"})
                 else:
                     self._send(200, {"frame": fr})
+            elif u.path == "/api/history/export.csv":
+                sym, ymd = q["symbol"], q["ymd"]
+                frames = STORE.all_frames(sym, ymd)
+                if not frames:
+                    self._send(404, {"error": "no frames for this date"})
+                else:
+                    data = frames_to_csv_bytes(frames)
+                    safe_name = f"{''.join(c for c in sym if c.isalnum())}_{''.join(c for c in ymd if c.isalnum() or c == '-')}.csv"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/csv; charset=utf-8")
+                    self.send_header("Content-Disposition", f'attachment; filename="{safe_name}"')
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
             elif u.path == "/api/raw":  # debug: see Webull's untouched response
                 self._send(200, {"raw": PROVIDER.snapshots(q["symbols"].split(","), raw=True)})
             elif not u.path.startswith("/api/"):
@@ -586,9 +701,13 @@ def main():
     ap.add_argument("--db", default=DB_PATH)
     ap.add_argument("--record", default="", help="comma-separated symbols to record in background")
     ap.add_argument("--open", action="store_true", help="open dashboard in default browser")
+    ap.add_argument("--export", action="store_true", help="export history.db to docs/data/ and exit")
     args = ap.parse_args()
     load_env()
     STORE = HistoryStore(args.db)
+    if args.export:
+        print(json.dumps(export_archive(STORE), ensure_ascii=False))
+        return
     PROVIDER = MockProvider() if args.mock else WebullProvider()
     if args.mock:
         seed_mock_history(STORE, PROVIDER)
