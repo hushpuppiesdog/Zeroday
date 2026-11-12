@@ -2,4 +2,4 @@
 __pycache__/
 conf/
 *.db
-*.db-journal
+*.db-*
