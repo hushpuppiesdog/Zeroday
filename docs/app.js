@@ -114,7 +114,8 @@ function probItm(cp, S, K, date, iv, nowMs = nyNow()) {
 
 // ---------- API
 async function api(path, opts) {
-  const r = await fetch($("proxy").value.replace(/\/$/, "") + path, opts);
+  const base = location.port === "8791" ? "" : $("proxy").value.replace(/\/$/, "");
+  const r = await fetch(base + path, opts);
   const j = await r.json();
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;

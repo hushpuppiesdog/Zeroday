@@ -8,13 +8,16 @@ Webull 실시간 옵션 시세(OPRA)를 웹에서 실시간 그릭스·차트·�
 ```
 API 키와 녹화 DB(`server/history.db`)는 내 PC에만 있고 GitHub에는 올라가지 않음.
 
-## 실행
+## 가장 쉬운 실행 방법 (더블클릭 1번)
+- **가짜 데이터로 테스트:** [`START_MOCK.bat`](START_MOCK.bat) 더블클릭 → 브라우저 자동 실행 (`http://127.0.0.1:8791/`)
+- **실제 Webull 실시간 연결:** [`START_WEBULL.bat`](START_WEBULL.bat) 더블클릭 → 처음 1번만 `server/.env` 메모장에 API 키 입력 & 저장 → 자동 실행
+
+## 수동 실행
 1. `pip install webull-openapi-python-sdk`
 2. `server/.env.example` → `server/.env` 복사 후 Webull OpenAPI app key/secret 입력 (AI 챗봇은 `GEMINI_API_KEY` 추가)
-3. `python server/server.py` (처음엔 Webull 앱에서 2FA 승인이 필요할 수 있음)
+3. `python server/server.py --open` (`http://127.0.0.1:8791/` 에서 웹 화면 + API 동시 제공, 터미널 1개만 필요)
    - 브라우저를 닫아도 백그라운드로 녹화하려면: `python server/server.py --record SPX,SPY`
-   - 키 없이 UI·리플레이 테스트만 하려면: `python server/server.py --mock`
-4. 웹: GitHub Pages 주소(Settings → Pages → `main` / `/docs`) 또는 로컬 `python -m http.server 8792 --directory docs --bind 127.0.0.1`
+   - 키 없이 UI·리플레이 테스트만 하려면: `python server/server.py --mock --open`
 
 ## 기능
 - **실시간 차트 (Webull)**: TradingView Lightweight Charts 기반 1분/5분/15분/1시간 캔들 + 실시간 틱 반영.

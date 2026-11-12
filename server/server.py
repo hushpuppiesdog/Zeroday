@@ -11,17 +11,20 @@ import argparse
 import datetime as dt
 import json
 import math
+import mimetypes
 import os
 import random
 import sqlite3
 import sys
 import threading
 import time
+import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+DOCS_DIR = os.path.abspath(os.path.join(HERE, "..", "docs"))
 DB_PATH = os.path.join(HERE, "history.db")
 
 
@@ -482,6 +485,21 @@ def start_background_recorder(symbols, interval=15):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def _send_file(self, rel_path):
+        rel = "index.html" if rel_path in ("", "/") else rel_path.lstrip("/")
+        full = os.path.abspath(os.path.join(DOCS_DIR, rel))
+        if not full.startswith(DOCS_DIR + os.sep) or not os.path.isfile(full):
+            self._send(404, {"error": "not found"})
+            return
+        ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
+        data = open(full, "rb").read()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype + ("; charset=utf-8" if ctype.startswith("text/") or ctype.endswith("javascript") else ""))
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def _send(self, code, body):
         data = json.dumps(body).encode()
         self.send_response(code)
@@ -549,6 +567,8 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(200, {"frame": fr})
             elif u.path == "/api/raw":  # debug: see Webull's untouched response
                 self._send(200, {"raw": PROVIDER.snapshots(q["symbols"].split(","), raw=True)})
+            elif not u.path.startswith("/api/"):
+                self._send_file(u.path)
             else:
                 self._send(404, {"error": "not found"})
         except Exception as e:  # noqa: BLE001
@@ -565,6 +585,7 @@ def main():
     ap.add_argument("--port", type=int, default=8791)
     ap.add_argument("--db", default=DB_PATH)
     ap.add_argument("--record", default="", help="comma-separated symbols to record in background")
+    ap.add_argument("--open", action="store_true", help="open dashboard in default browser")
     args = ap.parse_args()
     load_env()
     STORE = HistoryStore(args.db)
@@ -573,7 +594,10 @@ def main():
         seed_mock_history(STORE, PROVIDER)
     if args.record:
         start_background_recorder([s.strip().upper() for s in args.record.split(",") if s.strip()])
-    print(f"Proxy on http://127.0.0.1:{args.port}  ({'MOCK' if args.mock else 'Webull'})  DB: {args.db}")
+    url = f"http://127.0.0.1:{args.port}/"
+    print(f"Dashboard & Proxy ready: {url}  ({'MOCK' if args.mock else 'Webull'})")
+    if args.open:
+        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
     ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()
 
 
