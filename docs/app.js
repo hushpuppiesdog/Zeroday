@@ -1,14 +1,6 @@
 ﻿"use strict";
-// Index options use a different OCC root than the ticker; everything else: root = ticker.
-const SPECIAL = {
-  SPX: { root: "SPXW", step: 5, proxyEtf: ["SPY", 10] },
-  NDX: { root: "NDXP", step: 25 },
-  RUT: { root: "RUTW", step: 5 },
-  XSP: { root: "XSP", step: 1 },
-};
-const MULT = 100;
-const R = 0.045;
-const YEAR_S = 365 * 24 * 3600;
+const SPECIAL = { SPX: { root: "SPXW", step: 5, proxyEtf: ["SPY", 10] }, NDX: { root: "NDXP", step: 25 }, RUT: { root: "RUTW", step: 5 }, XSP: { root: "XSP", step: 1 } };
+const MULT = 100, R = 0.045, YEAR_S = 365 * 24 * 3600;
 const SPAN_SEC = { M1: 60, M5: 300, M15: 900, M60: 3600 };
 const $ = (id) => document.getElementById(id);
 const DEBUG_NO_SPOT = new URLSearchParams(location.search).get("noSpot") === "1";
@@ -22,98 +14,90 @@ const state = {
   bars: [], barSrc: "", liveChart: null, liveSeries: null,
   repDates: [], repPoints: [], repIdx: -1, replayFrame: null,
   repChart: null, repSeries: null, cmpA: null, cmpB: null,
-  repMode: "local", archiveIndex: null, archiveFrames: null,
+  repMode: "local", archiveFrames: null,
 };
 
-function stepFor(price) { return price < 20 ? 0.5 : price < 600 ? 1 : 5; }
-function cfgOf(name, spot) {
+const cfgOf = (name, spot) => {
   const sp = SPECIAL[name];
-  return { root: sp ? sp.root : name, step: sp ? sp.step : stepFor(spot || 100) };
-}
+  return { root: sp ? sp.root : name, step: sp ? sp.step : (spot < 20 ? 0.5 : spot < 600 ? 1 : 5) };
+};
 
-// ---------- New York time helpers
+// ---------- Time helpers (New York)
+const NY_FMT = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York", hourCycle: "h23",
+  year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
+});
 function nyNow(epochMs = Date.now()) {
-  const f = new Intl.DateTimeFormat("en-US", {
-    timeZone: "America/New_York", hourCycle: "h23",
-    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
-  });
-  const p = Object.fromEntries(f.formatToParts(new Date(epochMs)).map((x) => [x.type, x.value]));
+  const p = Object.fromEntries(NY_FMT.formatToParts(new Date(epochMs)).map((x) => [x.type, x.value]));
   return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second);
 }
 const pad = (n, w = 2) => String(n).padStart(w, "0");
 const ymdOf = (ms) => { const d = new Date(ms); return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`; };
 function candidateDates() {
-  const base = Math.floor(nyNow() / 86400000) * 86400000;
-  const out = [];
+  const base = Math.floor(nyNow() / 86400000) * 86400000, out = [];
   for (let i = 0; i < 45 && out.length < 20; i++) {
-    const ms = base + i * 86400000;
-    const dow = new Date(ms).getUTCDay();
-    if (dow === 0 || dow === 6) continue;
-    out.push(ymdOf(ms));
+    const ms = base + i * 86400000, dow = new Date(ms).getUTCDay();
+    if (dow !== 0 && dow !== 6) out.push(ymdOf(ms));
   }
   return out;
 }
-function occ(root, date, cp, strike) {
+const occ = (root, date, cp, strike) => {
   const [y, m, d] = date.split("-");
   return root + y.slice(2) + m + d + cp + pad(Math.round(strike * 1000), 8);
-}
+};
 function yearsTo(date, nowMs = nyNow()) {
   const [y, m, d] = date.split("-").map(Number);
-  const close = Date.UTC(y, m - 1, d, 16, 0, 0);
-  return Math.max((close - nowMs) / 1000, 60) / YEAR_S;
+  return Math.max((Date.UTC(y, m - 1, d, 16, 0, 0) - nowMs) / 1000, 60) / YEAR_S;
 }
 function dayLabel(date) {
-  const today = candidateDates()[0];
-  const diff = Math.round((Date.parse(date) - Date.parse(today)) / 86400000);
+  const diff = Math.round((Date.parse(date) - Date.parse(candidateDates()[0])) / 86400000);
   const dow = ["일", "월", "화", "수", "목", "금", "토"][new Date(date + "T00:00:00Z").getUTCDay()];
   return `${date} (${dow}) ${diff}D`;
 }
 const fmtClock = (sec) => new Date(sec * 1000).toLocaleTimeString("ko-KR", { hour12: false });
 
-// ---------- Black-Scholes
+// ---------- Black-Scholes (fast Newton-Raphson + bisection fallback)
 const erf = (x) => {
-  const s = Math.sign(x); x = Math.abs(x);
-  const t = 1 / (1 + 0.3275911 * x);
-  const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x);
-  return s * y;
+  const s = Math.sign(x), a = Math.abs(x), t = 1 / (1 + 0.3275911 * a);
+  return s * (1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-a * a));
 };
 const cdf = (x) => 0.5 * (1 + erf(x / Math.SQRT2));
 const pdf = (x) => Math.exp(-0.5 * x * x) / Math.sqrt(2 * Math.PI);
+
 function bsPrice(cp, S, K, T, v) {
-  const d1 = (Math.log(S / K) + (R + 0.5 * v * v) * T) / (v * Math.sqrt(T));
-  const d2 = d1 - v * Math.sqrt(T);
+  const sq = Math.sqrt(T), d1 = (Math.log(S / K) + (R + 0.5 * v * v) * T) / (v * sq), d2 = d1 - v * sq;
   return cp === "C" ? S * cdf(d1) - K * Math.exp(-R * T) * cdf(d2) : K * Math.exp(-R * T) * cdf(-d2) - S * cdf(-d1);
 }
 function impliedVol(cp, S, K, T, price) {
-  const intrinsic = Math.max(cp === "C" ? S - K : K - S, 0);
-  if (!(price > intrinsic + 0.01)) return null;
-  let lo = 0.01, hi = 5;
-  for (let i = 0; i < 50; i++) { const mid = (lo + hi) / 2; bsPrice(cp, S, K, T, mid) > price ? (hi = mid) : (lo = mid); }
-  return (lo + hi) / 2;
+  if (!(price > Math.max(cp === "C" ? S - K : K - S, 0) + 0.01)) return null;
+  let lo = 0.01, hi = 5, v = 0.25, sq = Math.sqrt(T);
+  for (let i = 0; i < 12; i++) {
+    const diff = bsPrice(cp, S, K, T, v) - price;
+    if (Math.abs(diff) < 1e-4) return v;
+    diff > 0 ? (hi = v) : (lo = v);
+    const d1 = (Math.log(S / K) + (R + 0.5 * v * v) * T) / (v * sq);
+    const vega = S * pdf(d1) * sq;
+    const next = vega > 1e-6 ? v - diff / vega : (lo + hi) / 2;
+    v = next > lo && next < hi ? next : (lo + hi) / 2;
+  }
+  return v;
 }
 function bsGreeks(cp, S, K, T, v) {
-  const sq = Math.sqrt(T);
-  const d1 = (Math.log(S / K) + (R + 0.5 * v * v) * T) / (v * sq);
-  const d2 = d1 - v * sq;
-  const decay = Math.exp(-R * T);
+  const sq = Math.sqrt(T), d1 = (Math.log(S / K) + (R + 0.5 * v * v) * T) / (v * sq), d2 = d1 - v * sq;
   return {
     delta: cp === "C" ? cdf(d1) : cdf(d1) - 1,
     gamma: pdf(d1) / (S * v * sq),
     vega: (S * pdf(d1) * sq) / 100,
-    theta: (-(S * pdf(d1) * v) / (2 * sq) - (cp === "C" ? 1 : -1) * R * K * decay * cdf(cp === "C" ? d2 : -d2)) / 365,
-    itm: cp === "C" ? cdf(d2) : cdf(-d2),
+    theta: (-(S * pdf(d1) * v) / (2 * sq) - (cp === "C" ? 1 : -1) * R * K * Math.exp(-R * T) * cdf(cp === "C" ? d2 : -d2)) / 365,
   };
 }
-
-// ITM probability, Webull style: lognormal N(d2) with the option's own IV, whole calendar days (0D = 1 day).
 function probItm(cp, S, K, date, iv, nowMs = nyNow()) {
   const days = Math.max(Math.round((Date.parse(date) - Math.floor(nowMs / 86400000) * 86400000) / 86400000), 1);
-  const T = days / 365, sq = iv * Math.sqrt(T);
-  const d2 = (Math.log(S / K) + (R - 0.5 * iv * iv) * T) / sq;
+  const T = days / 365, d2 = (Math.log(S / K) + (R - 0.5 * iv * iv) * T) / (iv * Math.sqrt(T));
   return cp === "C" ? cdf(d2) : cdf(-d2);
 }
 
-// ---------- API
+// ---------- API & Spot
 async function api(path, opts) {
   const base = location.port === "8791" ? "" : $("proxy").value.replace(/\/$/, "");
   const r = await fetch(base + path, opts);
@@ -124,62 +108,49 @@ async function api(path, opts) {
 const hasQuote = (x) => x.bid != null || x.ask != null || x.last != null;
 
 async function parityFetch(seed, cfg, date, steps) {
-  const atm = Math.round(seed / cfg.step) * cfg.step;
-  const ks = [];
+  const atm = Math.round(seed / cfg.step) * cfg.step, ks = [];
   for (let i = -steps; i <= steps; i++) ks.push(atm + i * cfg.step);
-  const syms = ks.flatMap((k) => [occ(cfg.root, date, "C", k), occ(cfg.root, date, "P", k)]);
-  const res = await api("/api/snapshots?symbols=" + syms.join(","));
-  const by = {};
-  for (const r of res.rows) if (r.symbol) by[r.symbol] = r;
+  const res = await api("/api/snapshots?symbols=" + ks.flatMap((k) => [occ(cfg.root, date, "C", k), occ(cfg.root, date, "P", k)]).join(","));
+  const by = Object.fromEntries(res.rows.filter((r) => r.symbol).map((r) => [r.symbol, r]));
   const est = [];
   for (const k of ks) {
     const c = by[occ(cfg.root, date, "C", k)], p = by[occ(cfg.root, date, "P", k)];
-    if (c && p && c.bid != null && c.ask != null && p.bid != null && p.ask != null) {
+    if (c?.bid != null && c?.ask != null && p?.bid != null && p?.ask != null) {
       const diff = (c.bid + c.ask) / 2 - (p.bid + p.ask) / 2;
-      est.push({ k, diff, s: k + diff });
+      est.push({ diff, s: k + diff });
     }
   }
   if (!est.length) return null;
-  est.sort((a, b) => Math.abs(a.diff) - Math.abs(b.diff));
-  const top = est.slice(0, 4).map((e) => e.s).sort((a, b) => a - b);
+  const top = est.sort((a, b) => Math.abs(a.diff) - Math.abs(b.diff)).slice(0, 4).map((e) => e.s).sort((a, b) => a - b);
   return (top[Math.floor((top.length - 1) / 2)] + top[Math.ceil((top.length - 1) / 2)]) / 2;
 }
 async function getSpot(name, date) {
   if (!DEBUG_NO_SPOT) {
-    try { const p = (await api("/api/underlying?symbol=" + name)).price; if (p) return { spot: p, src: "Webull 시세" }; } catch (e) { /* parity below */ }
+    try { const p = (await api("/api/underlying?symbol=" + name)).price; if (p) return { spot: p, src: "Webull 시세" }; } catch (e) { /* parity */ }
   }
-  const sp = SPECIAL[name];
-  const cfg0 = cfgOf(name, state.lastSpot[name]);
+  const sp = SPECIAL[name], cfg0 = cfgOf(name, state.lastSpot[name]);
   let seed = state.lastSpot[name];
-  if (!seed && sp && sp.proxyEtf) {
+  if (!seed && sp?.proxyEtf) {
     try { seed = (await api("/api/underlying?symbol=" + sp.proxyEtf[0])).price * sp.proxyEtf[1]; } catch (e) { /* none */ }
   }
   if (seed) {
     const p = await parityFetch(seed, cfg0, date, 8);
     if (p) { state.lastSpot[name] = p; return { spot: p, src: "옵션 패리티 추정 (C−P+K)" }; }
   }
-  if (state.lastSpot[name]) return { spot: state.lastSpot[name], src: "이전값 (지연)" };
-  return null;
+  return state.lastSpot[name] ? { spot: state.lastSpot[name], src: "이전값 (지연)" } : null;
 }
 
 async function probeExpiries() {
-  const gen = ++state.gen;
-  const name = state.symbol;
-  const dates = candidateDates();
-  const ck = "exp:" + name + ":" + dates[0];
+  const gen = ++state.gen, name = state.symbol, dates = candidateDates(), ck = "exp:" + name + ":" + dates[0];
   try {
     const c = JSON.parse(localStorage.getItem(ck) || "null");
-    if (c && Date.now() - c.t < 600000) { fillExpiry(c.d); return; }
+    if (c && Date.now() - c.t < 600000) return fillExpiry(c.d);
   } catch (e) { /* ignore */ }
   const s0 = await getSpot(name, dates[0]);
-  if (!s0) { fillExpiry(dates); return; }
-  const cfg = cfgOf(name, s0.spot);
-  const atm = Math.round(s0.spot / cfg.step) * cfg.step;
+  if (!s0) return fillExpiry(dates);
+  const cfg = cfgOf(name, s0.spot), atm = Math.round(s0.spot / cfg.step) * cfg.step;
   const hits = await Promise.all(dates.map(async (d) => {
-    try {
-      const r = await api("/api/snapshots?symbols=" + occ(cfg.root, d, "C", atm));
-      return r.rows.some(hasQuote) ? d : null;
-    } catch (e) { return null; }
+    try { return (await api("/api/snapshots?symbols=" + occ(cfg.root, d, "C", atm))).rows.some(hasQuote) ? d : null; } catch (e) { return null; }
   }));
   if (gen !== state.gen) return;
   const found = hits.filter(Boolean);
@@ -200,41 +171,29 @@ async function tick() {
   const name = state.symbol, date = state.expiry;
   $("err").textContent = "";
   try {
-    const half = +$("range").value;
-    const got = await getSpot(name, date);
+    const half = +$("range").value, got = await getSpot(name, date);
     if (!got) throw new Error(`${name} 현물가를 못 가져옴 (종목명 확인, 또는 옵션 시세 없음)`);
-    const { spot, src } = got;
-    const cfg = cfgOf(name, spot);
-    const atm = Math.round(spot / cfg.step) * cfg.step;
-    const strikes = [];
+    const { spot, src } = got, cfg = cfgOf(name, spot), atm = Math.round(spot / cfg.step) * cfg.step, strikes = [];
     for (let i = -half; i <= half; i++) strikes.push(atm + i * cfg.step);
     const syms = strikes.flatMap((k) => [occ(cfg.root, date, "C", k), occ(cfg.root, date, "P", k)]);
-    const qs = new URLSearchParams({ symbols: syms.join(","), under: name, expiry: date, spot: String(spot), src });
-    const res = await api("/api/snapshots?" + qs.toString());
-    const rows = {};
-    for (const r of res.rows) if (r.symbol) rows[r.symbol] = r;
+    const res = await api("/api/snapshots?" + new URLSearchParams({ symbols: syms.join(","), under: name, expiry: date, spot: String(spot), src }));
+    const rows = Object.fromEntries(res.rows.filter((r) => r.symbol).map((r) => [r.symbol, r]));
     if (name === state.symbol && date === state.expiry) {
       state.data = { name, date, root: cfg.root, spot, src, strikes, rows, atm };
       pushHistory(state.data);
       updateLiveBar(spot);
     }
     if (res.recCount != null) $("recBadge").textContent = `● 녹화 ${res.recCount}건`;
-    if (!state.replayFrame) {
-      $("status").textContent = "● 실시간 " + new Date().toLocaleTimeString();
-      $("status").className = "ok";
-    }
+    if (!state.replayFrame) { $("status").textContent = "● 실시간 " + new Date().toLocaleTimeString(); $("status").className = "ok"; }
   } catch (e) {
-    if (!state.replayFrame) {
-      $("status").textContent = "● 오류";
-      $("status").className = "err";
-    }
-    $("err").textContent = String(e.message || e) + "\n(로컬 프록시 실행 중? python server/server.py)";
+    if (!state.replayFrame) { $("status").textContent = "● 오류"; $("status").className = "err"; }
+    $("err").textContent = String(e.message || e) + "\n(로컬 프록시 실행 중? START_MOCK.bat / START_WEBULL.bat)";
   }
   state.busy = false;
   render();
 }
 
-// ---------- render helpers
+// ---------- formatting & legs
 const fx = (v, d = 2) => (v == null || !isFinite(v) ? "–" : v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d }));
 const money = (v) => (v == null || !isFinite(v) ? "–" : "$" + Math.round(v).toLocaleString("en-US"));
 const volf = (v) => (v == null ? "–" : v.toLocaleString("en-US"));
@@ -247,12 +206,11 @@ const HEAD = { itmp: "ITM %", otmp: "OTM %", margin: "필요금액(매수)", tur
 function leg(cp, d, K, T) {
   const row = d.rows[occ(d.root, d.date, cp, K)] || {};
   const mid = row.bid != null && row.ask != null ? (row.bid + row.ask) / 2 : row.last;
-  let iv = row.iv != null ? (row.iv > 3 ? row.iv / 100 : row.iv) : null;
-  let ivEst = false;
+  let iv = row.iv != null ? (row.iv > 3 ? row.iv / 100 : row.iv) : null, ivEst = false;
   if (iv == null && mid) { iv = impliedVol(cp, d.spot, K, T, mid); ivEst = iv != null; }
   const calc = iv ? bsGreeks(cp, d.spot, K, T, iv) : {};
   const pick = (n) => (row[n] != null ? { v: row[n], est: false } : { v: calc[n], est: true });
-  const price = row.last != null ? row.last : mid;
+  const price = row.last ?? mid;
   return {
     row, mid, iv, ivEst, delta: pick("delta"), gamma: pick("gamma"), theta: pick("theta"), vega: pick("vega"),
     itm: iv ? probItm(cp, d.spot, K, d.date, iv, d.nowMs || nyNow()) : null,
@@ -280,62 +238,44 @@ function cell(L, col, side) {
 }
 
 function pushHistory(d) {
-  const T = yearsTo(d.date);
-  const K = d.strikes.reduce((a, b) => (Math.abs(b - d.spot) < Math.abs(a - d.spot) ? b : a));
+  const T = yearsTo(d.date), K = d.strikes.reduce((a, b) => (Math.abs(b - d.spot) < Math.abs(a - d.spot) ? b : a));
   const C = leg("C", d, K, T), P = leg("P", d, K, T);
   if (C.mid == null || P.mid == null) return;
   const last = state.hist[state.hist.length - 1];
   if (last && last.sym !== d.name + d.date) state.hist = [];
   state.hist.push({ t: Date.now(), sym: d.name + d.date, spot: d.spot, strike: K, call: C.mid, put: P.mid, iv: ((C.iv || 0) + (P.iv || 0)) / 2 || null });
-  if (state.hist.length > 900) state.hist.shift();
+  if (state.hist.length > 360) state.hist.shift();
 }
 
-// ---------- advisor
-function advise(d, T) {
+// ---------- Buy Advisor & Chain Render (single leg-compute pass)
+function advise(d, T, legMap) {
   const dir = state.adv.dir, cp = dir === "up" ? "C" : "P";
-  const holdSel = +$("advHold").value;
-  const remMin = T * 365 * 24 * 60;
-  const hold = Math.max(Math.min(holdSel, remMin - 1), 1);
-  const defTarget = d.spot * (dir === "up" ? 1.003 : 0.997);
-  const targetInput = parseFloat($("advTarget").value);
+  const holdSel = +$("advHold").value, hold = Math.max(Math.min(holdSel, T * 365 * 24 * 60 - 1), 1);
+  const defTarget = d.spot * (dir === "up" ? 1.003 : 0.997), targetInput = parseFloat($("advTarget").value);
   const target = isFinite(targetInput) ? targetInput : defTarget;
   $("advTarget").placeholder = fx(defTarget);
-  const want = (+$("advWant").value || 50) / 100;
-  const Tnew = Math.max(T - hold / (365 * 24 * 60), 60 / YEAR_S);
-  const against = d.spot - (target - d.spot) / 2;
+  const want = (+$("advWant").value || 50) / 100, Tnew = Math.max(T - hold / (365 * 24 * 60), 60 / YEAR_S), against = d.spot - (target - d.spot) / 2;
   const out = [];
   for (const K of d.strikes) {
-    const L = leg(cp, d, K, T);
-    const ask = L.row.ask, bid = L.row.bid;
+    const L = legMap[K][cp], ask = L.row.ask, bid = L.row.bid;
     if (!ask || ask < 0.1 || !L.iv) continue;
-    const adj = bid != null ? (ask - bid) / 2 : 0;
-    const val = (S) => Math.max(bsPrice(cp, S, K, Tnew, L.iv) - adj, 0);
+    const adj = bid != null ? (ask - bid) / 2 : 0, val = (S) => Math.max(bsPrice(cp, S, K, Tnew, L.iv) - adj, 0);
     const rT = (val(target) - ask) / ask, rF = (val(d.spot) - ask) / ask, rA = (val(against) - ask) / ask;
-    const ratio = rT / Math.max(-rF, 0.05);
-    out.push({
-      K, ask, cost: ask * MULT,
-      delta: L.delta.v, theta: L.theta.v, gamma: L.gamma.v, itm: L.itm,
-      rT, rF, rA, ratio, spreadPct: bid != null ? (ask - bid) / ask : null,
-    });
+    out.push({ K, ask, cost: ask * MULT, delta: L.delta.v, theta: L.theta.v, gamma: L.gamma.v, itm: L.itm,
+               rT, rF, rA, ratio: rT / Math.max(-rF, 0.05), spreadPct: bid != null ? (ask - bid) / ask : null });
   }
-  const ok = out.filter((x) => x.rT >= want).sort((a, b) => b.ratio - a.ratio);
-  return { cp, dir, hold, target, want, Tnew, ok, all: out, holdSel };
+  return { cp, dir, hold, target, want, holdSel, ok: out.filter((x) => x.rT >= want).sort((a, b) => b.ratio - a.ratio), all: out };
 }
 
-function renderAdvisor(d, T) {
-  const a = advise(d, T);
+function renderAdvisor(d, T, legMap) {
+  const a = advise(d, T, legMap);
   state.recs = new Set(a.ok.slice(0, 5).map((x) => x.K));
   const holdTxt = a.holdSel >= 9999 ? `장 마감까지(${fx(T * 365 * 24 * 60, 0)}분)` : `${a.hold}분`;
   const head = `${a.dir === "up" ? "상방 · 콜(CALL)" : "하방 · 풋(PUT)"} 매수, ${holdTxt} 보유, 지수 ${fx(d.spot)} → <b>${fx(a.target)}</b> 도달 시 목표 +${(a.want * 100).toFixed(0)}% 이상`;
-  let rows, hl;
-  if (a.ok.length) {
-    const ks = a.ok.map((x) => x.K);
-    hl = `④ 사기 좋은 옵션: <b>행사가 ${Math.min(...ks)} ~ ${Math.max(...ks)}</b> (조건 충족 ${a.ok.length}개 중 손익비 상위 아래 5개)`;
-    rows = a.ok.slice(0, 5);
-  } else {
-    rows = a.all.slice().sort((x, y) => y.rT - x.rT).slice(0, 5);
-    hl = `⚠️ 목표 수익률 +${(a.want * 100).toFixed(0)}%를 만족하는 행사가가 없습니다. 목표 지수를 더 멀리/보유시간을 늘리거나 수익률을 낮춰보세요. (가장 가까운 후보 5개)`;
-  }
+  const rows = a.ok.length ? a.ok.slice(0, 5) : a.all.slice().sort((x, y) => y.rT - x.rT).slice(0, 5);
+  const hl = a.ok.length
+    ? `④ 사기 좋은 옵션: <b>행사가 ${Math.min(...a.ok.map((x) => x.K))} ~ ${Math.max(...a.ok.map((x) => x.K))}</b> (조건 충족 ${a.ok.length}개 중 손익비 상위 아래 5개)`
+    : `⚠️ 목표 수익률 +${(a.want * 100).toFixed(0)}%를 만족하는 행사가가 없습니다. 목표 지수·보유시간·수익률을 조절해 보세요. (가장 가까운 후보 5개)`;
   state.recList = rows;
   $("advOut").innerHTML = `<div>${head}</div><div class="hl">${hl}</div>
     <table><thead><tr><th>행사가</th><th>매도호가</th><th>필요금액</th><th>델타</th><th>세타</th><th>감마</th><th>ITM%</th><th>OTM%</th><th>목표 도달 시</th><th>지수 변동 없을 때</th><th>반대로 절반 갈 때</th><th>손익비</th><th>스프레드</th></tr></thead><tbody>${
@@ -347,44 +287,41 @@ function renderAdvisor(d, T) {
     <div class="small">가정: 현재 IV 유지, 보유시간만큼 세타 경과 후 Black-Scholes 재평가, 청산은 매수호가 근처(반스프레드 차감). 투자 권유 아님.</div>`;
 }
 
-function activeData() { return state.replayFrame || state.data; }
+const activeData = () => state.replayFrame || state.data;
 
 function render() {
   const d = activeData();
   if (!d) { $("tbl").innerHTML = ""; return; }
   const T = yearsTo(d.date, d.nowMs || nyNow());
-  renderAdvisor(d, T);
-  const callHdr = COLS.map((c) => `<th>${HEAD[c]}</th>`).join("");
-  const putHdr = [...COLS].reverse().map((c) => `<th>${HEAD[c]}</th>`).join("");
-  let body = "", spotDone = false, any = false;
+  const legMap = {};
+  for (const K of d.strikes) legMap[K] = { C: leg("C", d, K, T), P: leg("P", d, K, T) };
+  renderAdvisor(d, T, legMap);
+
+  const callHdr = COLS.map((c) => `<th>${HEAD[c]}</th>`).join(""), putHdr = [...COLS].reverse().map((c) => `<th>${HEAD[c]}</th>`).join("");
   const spotRow = `<tr class="spot"><td colspan="${COLS.length * 2 + 1}">${d.name}: ${fx(d.spot)} · ${d.src}</td></tr>`;
+  let body = "", spotDone = false, any = false;
   for (const K of d.strikes) {
     if (!spotDone && K > d.spot) { body += spotRow; spotDone = true; }
-    const C = leg("C", d, K, T), P = leg("P", d, K, T);
+    const { C, P } = legMap[K];
     if (C.row.symbol || P.row.symbol) any = true;
     const cls = (K === d.atm ? "atm " : "") + (K < d.spot ? "itm-c " : "itm-p ") + (state.recs.has(K) ? "rec" : "");
     body += `<tr class="${cls}">${COLS.map((c) => cell(C, c, "c")).join("")}<td class="k" data-k="${K}" title="클릭하면 비교 행사가로 선택">${state.recs.has(K) ? "★ " : ""}${K}</td>${[...COLS].reverse().map((c) => cell(P, c, "p")).join("")}</tr>`;
   }
   if (!spotDone) body += spotRow;
-  $("tbl").innerHTML = `<thead><tr><th colspan="${COLS.length}" style="text-align:center">콜 (CALL)</th><th>행사가</th><th colspan="${COLS.length}" style="text-align:center">풋 (PUT)</th></tr>
-    <tr>${callHdr}<th>행사가</th>${putHdr}</tr></thead><tbody>${body}</tbody>`;
-  $("info").innerHTML = `<span><b>${d.name}</b> ${fx(d.spot)} <small>(${d.src})</small></span><span>만기 <b>${dayLabel(d.date)}</b></span>
-    <span>잔여 <b>${fx(T * 365 * 24, 1)}h</b></span><span>OCC 루트 <b>${d.root}</b></span>
-    ${any ? "" : '<span style="color:var(--r)">이 만기에 옵션 데이터 없음</span>'}`;
-  $("note").innerHTML = "필요금액(매수) = 매도호가 × 100. ★ = 어드바이저 추천 행사가. 행사가를 클릭하면 리플레이 비교 대상로 지정됩니다. 기울임 = Black-Scholes 추정치. ITM% = Webull 방식(N(d2), 0D=1/365년).";
+  $("tbl").innerHTML = `<thead><tr><th colspan="${COLS.length}" style="text-align:center">콜 (CALL)</th><th>행사가</th><th colspan="${COLS.length}" style="text-align:center">풋 (PUT)</th></tr><tr>${callHdr}<th>행사가</th>${putHdr}</tr></thead><tbody>${body}</tbody>`;
+  $("info").innerHTML = `<span><b>${d.name}</b> ${fx(d.spot)} <small>(${d.src})</small></span><span>만기 <b>${dayLabel(d.date)}</b></span><span>잔여 <b>${fx(T * 365 * 24, 1)}h</b></span><span>OCC 루트 <b>${d.root}</b></span>${any ? "" : '<span style="color:var(--r)">이 만기에 옵션 데이터 없음</span>'}`;
+  $("note").innerHTML = "필요금액(매수) = 매도호가 × 100. ★ = 어드바이저 추천 행사가. 행사가를 클릭하면 리플레이 비교 대상으로 지정됩니다. 기울임 = Black-Scholes 추정치. ITM% = Webull 방식(N(d2), 0D=1/365년).";
 }
 
-// ---------- charts (LightweightCharts with graceful fallback)
-function chartOpts(el, height) {
-  return {
-    width: el.clientWidth || 800, height,
-    layout: { background: { type: "solid", color: "#0e1116" }, textColor: "#9aa4b2" },
-    grid: { vertLines: { color: "#1b2029" }, horzLines: { color: "#1b2029" } },
-    timeScale: { timeVisible: true, secondsVisible: false, borderColor: "#252a33" },
-    rightPriceScale: { borderColor: "#252a33" },
-    localization: { timeFormatter: (t) => fmtClock(t) },
-  };
-}
+// ---------- Charts
+const chartOpts = (el, height) => ({
+  width: el.clientWidth || 800, height,
+  layout: { background: { type: "solid", color: "#0e1116" }, textColor: "#9aa4b2" },
+  grid: { vertLines: { color: "#1b2029" }, horzLines: { color: "#1b2029" } },
+  timeScale: { timeVisible: true, secondsVisible: false, borderColor: "#252a33" },
+  rightPriceScale: { borderColor: "#252a33" },
+  localization: { timeFormatter: (t) => fmtClock(t) },
+});
 
 async function loadLiveBars() {
   if (state.folded || state.tab !== "live") return;
@@ -392,28 +329,20 @@ async function loadLiveBars() {
   try {
     const res = await api(`/api/bars?symbol=${encodeURIComponent(name)}&timespan=${state.tf}&count=200`);
     if (name !== state.symbol) return;
-    state.bars = res.bars || [];
-    state.barSrc = res.source || "";
+    state.bars = res.bars || []; state.barSrc = res.source || "";
     drawLiveChart();
-  } catch (e) {
-    $("barStat").textContent = "차트 데이터 대기 중: " + (e.message || e);
-  }
+  } catch (e) { $("barStat").textContent = "차트 데이터 대기 중: " + (e.message || e); }
 }
-
 function drawLiveChart() {
   const el = $("liveChart");
   if (!state.bars.length) return;
-  const hi = Math.max(...state.bars.map((b) => b.high));
-  const lo = Math.min(...state.bars.map((b) => b.low));
-  const last = state.bars[state.bars.length - 1];
+  const hi = Math.max(...state.bars.map((b) => b.high)), lo = Math.min(...state.bars.map((b) => b.low)), last = state.bars[state.bars.length - 1];
   $("barStat").innerHTML = `출처 <b>${state.barSrc}</b> · 고점 <b class="pos">${fx(hi)}</b> · 저점 <b class="neg">${fx(lo)}</b> · 현재 <b>${fx(last.close)}</b>`;
   if (!window.LightweightCharts) { el.textContent = "차트 라이브러리(CDN) 로드 실패"; return; }
   if (!state.liveChart) {
     state.liveChart = LightweightCharts.createChart(el, chartOpts(el, 260));
-    state.liveSeries = state.liveChart.addCandlestickSeries({
-      upColor: "#27c28a", downColor: "#ff4d6a", borderVisible: false, wickUpColor: "#27c28a", wickDownColor: "#ff4d6a",
-    });
-    new ResizeObserver(() => state.liveChart && state.liveChart.applyOptions({ width: el.clientWidth })).observe(el);
+    state.liveSeries = state.liveChart.addCandlestickSeries({ upColor: "#27c28a", downColor: "#ff4d6a", borderVisible: false, wickUpColor: "#27c28a", wickDownColor: "#ff4d6a" });
+    new ResizeObserver(() => state.liveChart?.applyOptions({ width: el.clientWidth })).observe(el);
   }
   state.liveSeries.setData(state.bars);
   state.liveSeries.setMarkers([
@@ -422,80 +351,52 @@ function drawLiveChart() {
   ]);
   state.liveChart.timeScale().fitContent();
 }
-
 function updateLiveBar(spot) {
   if (!state.bars.length || !spot) return;
-  const step = SPAN_SEC[state.tf] || 60;
-  const bucket = Math.floor(Date.now() / 1000 / step) * step;
-  const last = state.bars[state.bars.length - 1];
-  const bar = last && last.time === bucket
-    ? { ...last, high: Math.max(last.high, spot), low: Math.min(last.low, spot), close: spot }
-    : { time: bucket, open: spot, high: spot, low: spot, close: spot, volume: 0 };
-  if (last && last.time === bucket) state.bars[state.bars.length - 1] = bar;
-  else state.bars.push(bar);
+  const step = SPAN_SEC[state.tf] || 60, bucket = Math.floor(Date.now() / 1000 / step) * step, last = state.bars[state.bars.length - 1];
+  const bar = last?.time === bucket ? { ...last, high: Math.max(last.high, spot), low: Math.min(last.low, spot), close: spot } : { time: bucket, open: spot, high: spot, low: spot, close: spot, volume: 0 };
+  if (last?.time === bucket) state.bars[state.bars.length - 1] = bar; else state.bars.push(bar);
   if (state.liveSeries && state.tab === "live" && !state.folded) state.liveSeries.update(bar);
 }
 
-// ---------- TradingView embed widget
-function tvSymbol() {
-  return state.symbol === "SPX" ? $("tvFeed").value : state.symbol;
-}
+// ---------- TradingView Widget
+const tvSymbol = () => (state.symbol === "SPX" ? $("tvFeed").value : state.symbol);
 function renderTV() {
   $("tvFeedWrap").classList.toggle("hidden", state.symbol !== "SPX");
   const sym = tvSymbol();
   $("tvOpen").href = "https://www.tradingview.com/chart/?symbol=" + encodeURIComponent(sym);
   if (state.folded || state.tab !== "tv" || state.tvKey === sym) return;
   state.tvKey = sym;
-  const box = $("tvBox");
-  box.innerHTML = "";
-  const holder = document.createElement("div");
-  holder.className = "tradingview-widget-container";
-  holder.style.height = "360px";
-  const inner = document.createElement("div");
-  inner.className = "tradingview-widget-container__widget";
-  inner.style.height = "100%";
+  $("tvBox").innerHTML = "";
+  const holder = document.createElement("div"); holder.className = "tradingview-widget-container"; holder.style.height = "360px";
+  const inner = document.createElement("div"); inner.className = "tradingview-widget-container__widget"; inner.style.height = "100%";
   const s = document.createElement("script");
-  s.src = "https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js";
-  s.async = true;
-  s.text = JSON.stringify({
-    autosize: true, symbol: sym, interval: "1", timezone: "America/New_York",
-    theme: "dark", style: "1", locale: "kr", allow_symbol_change: true, support_host: "https://www.tradingview.com",
-  });
-  holder.appendChild(inner);
-  holder.appendChild(s);
-  box.appendChild(holder);
+  s.src = "https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js"; s.async = true;
+  s.text = JSON.stringify({ autosize: true, symbol: sym, interval: "1", timezone: "America/New_York", theme: "dark", style: "1", locale: "kr", allow_symbol_change: true, support_host: "https://www.tradingview.com" });
+  holder.append(inner, s); $("tvBox").appendChild(holder);
 }
 
 // ---------- Historical Replay & Peak Comparison
-function setRepDatesUI(dates, srcLabel) {
+function setRepDatesUI(dates, label) {
   state.repDates = dates;
-  $("repDate").innerHTML = dates.length
-    ? dates.map((d) => `<option value="${d.ymd}">${d.ymd} (${d.count}건 · ${fx(d.min_spot)}~${fx(d.max_spot)})${srcLabel}</option>`).join("")
-    : '<option value="">저장된 기록 없음</option>';
+  $("repDate").innerHTML = dates.length ? dates.map((d) => `<option value="${d.ymd}">${d.ymd} (${d.count}건 · ${fx(d.min_spot)}~${fx(d.max_spot)})${label}</option>`).join("") : '<option value="">저장된 기록 없음</option>';
 }
-
 async function loadReplayDates() {
   try {
     const res = await api("/api/history/dates?symbol=" + encodeURIComponent(state.symbol));
-    state.repMode = "local";
-    setRepDatesUI(res.dates || [], "");
-    if (state.repDates.length) { await loadReplayPoints(); return; }
-  } catch (e) { /* fall back to GitHub Pages static archive */ }
+    state.repMode = "local"; setRepDatesUI(res.dates || [], "");
+    if (state.repDates.length) return loadReplayPoints();
+  } catch (e) { /* GitHub Pages archive fallback */ }
   try {
     const r = await fetch("./data/index.json", { cache: "no-store" });
-    if (!r.ok) throw new Error("no archive");
-    state.archiveIndex = await r.json();
+    if (!r.ok) throw 0;
     state.repMode = "archive";
-    const list = (state.archiveIndex.symbols || {})[state.symbol] || [];
+    const list = ((await r.json()).symbols || {})[state.symbol] || [];
     setRepDatesUI(list, " [GitHub]");
-    if (list.length) await loadReplayPoints();
-    else { state.repPoints = []; $("repLabel").textContent = "저장된 기록 없음 (실시간 실행 중 자동 저장됩니다)"; }
-  } catch (e) {
-    state.repPoints = [];
-    $("repLabel").textContent = "저장된 기록 없음 (실시간 실행 중 자동 저장됩니다)";
-  }
+    if (list.length) return loadReplayPoints();
+  } catch (e) { /* none */ }
+  state.repPoints = []; $("repLabel").textContent = "저장된 기록 없음 (실시간 실행 중 자동 저장됩니다)";
 }
-
 async function loadReplayPoints() {
   const ymd = $("repDate").value;
   if (!ymd) return;
@@ -503,55 +404,36 @@ async function loadReplayPoints() {
   if (state.repMode === "archive") {
     const entry = state.repDates.find((d) => d.ymd === ymd);
     if (!entry) return;
-    const r = await fetch("./data/" + entry.file, { cache: "no-store" });
-    const j = await r.json();
-    state.archiveFrames = j.frames || [];
+    state.archiveFrames = (await (await fetch("./data/" + entry.file, { cache: "no-store" })).json()).frames || [];
     rawPts = state.archiveFrames.map((fr, idx) => ({ id: idx, ts: fr.ts, spot: fr.spot, expiry: fr.expiry }));
   } else {
     state.archiveFrames = null;
-    const res = await api(`/api/history?symbol=${encodeURIComponent(state.symbol)}&ymd=${encodeURIComponent(ymd)}`);
-    rawPts = res.points || [];
+    rawPts = (await api(`/api/history?symbol=${encodeURIComponent(state.symbol)}&ymd=${encodeURIComponent(ymd)}`)).points || [];
   }
-  const pts = [];
   let prevT = 0;
-  for (const p of rawPts) {
-    const t = Math.max(Math.round(p.ts), prevT + 1);
-    prevT = t;
-    pts.push({ ...p, t });
-  }
-  state.repPoints = pts;
-  $("repSlider").max = Math.max(pts.length - 1, 0);
-  $("repSlider").value = Math.max(pts.length - 1, 0);
+  state.repPoints = rawPts.map((p) => ({ ...p, t: (prevT = Math.max(Math.round(p.ts), prevT + 1)) }));
+  $("repSlider").max = Math.max(state.repPoints.length - 1, 0);
+  $("repSlider").value = Math.max(state.repPoints.length - 1, 0);
   drawReplayChart();
 }
-
 function minMaxIdx() {
-  const pts = state.repPoints;
-  if (!pts.length) return { minI: 0, maxI: 0 };
   let minI = 0, maxI = 0;
-  for (let i = 1; i < pts.length; i++) {
-    if (pts[i].spot < pts[minI].spot) minI = i;
-    if (pts[i].spot > pts[maxI].spot) maxI = i;
-  }
+  state.repPoints.forEach((p, i) => { if (p.spot < state.repPoints[minI].spot) minI = i; if (p.spot > state.repPoints[maxI].spot) maxI = i; });
   return { minI, maxI };
 }
-
 function drawReplayChart() {
-  const el = $("repChart");
-  const pts = state.repPoints;
+  const el = $("repChart"), pts = state.repPoints;
   if (!pts.length || !window.LightweightCharts) return;
   if (!state.repChart) {
     state.repChart = LightweightCharts.createChart(el, chartOpts(el, 210));
-    state.repSeries = state.repChart.addAreaSeries({
-      lineColor: "#3b82f6", topColor: "rgba(59,130,246,0.35)", bottomColor: "rgba(59,130,246,0.02)", lineWidth: 2,
-    });
+    state.repSeries = state.repChart.addAreaSeries({ lineColor: "#3b82f6", topColor: "rgba(59,130,246,0.35)", bottomColor: "rgba(59,130,246,0.02)", lineWidth: 2 });
     state.repChart.subscribeClick((param) => {
       if (!param.time || !state.repPoints.length) return;
       let best = 0, bestD = Infinity;
       state.repPoints.forEach((p, i) => { const d = Math.abs(p.t - param.time); if (d < bestD) { bestD = d; best = i; } });
       jumpReplay(best);
     });
-    new ResizeObserver(() => state.repChart && state.repChart.applyOptions({ width: el.clientWidth })).observe(el);
+    new ResizeObserver(() => state.repChart?.applyOptions({ width: el.clientWidth })).observe(el);
   }
   state.repSeries.setData(pts.map((p) => ({ time: p.t, value: p.spot })));
   updateReplayMarkers();
@@ -559,358 +441,224 @@ function drawReplayChart() {
   const { minI, maxI } = minMaxIdx();
   $("repLabel").textContent = `총 ${pts.length}건 · 저점 ${fx(pts[minI].spot)} (${fmtClock(pts[minI].ts)}) · 고점 ${fx(pts[maxI].spot)} (${fmtClock(pts[maxI].ts)})`;
 }
-
 function updateReplayMarkers() {
   if (!state.repSeries || !state.repPoints.length) return;
-  const pts = state.repPoints;
-  const { minI, maxI } = minMaxIdx();
+  const pts = state.repPoints, { minI, maxI } = minMaxIdx();
   const m = [
     { time: pts[minI].t, position: "belowBar", color: "#ff4d6a", shape: "arrowUp", text: "저점 " + fx(pts[minI].spot) },
     { time: pts[maxI].t, position: "aboveBar", color: "#27c28a", shape: "arrowDown", text: "고점 " + fx(pts[maxI].spot) },
   ];
   if (state.cmpA) { const p = pts.find((x) => x.id === state.cmpA.id); if (p) m.push({ time: p.t, position: "belowBar", color: "#ffcf5a", shape: "circle", text: "A 진입" }); }
   if (state.cmpB) { const p = pts.find((x) => x.id === state.cmpB.id); if (p) m.push({ time: p.t, position: "aboveBar", color: "#60a5fa", shape: "circle", text: "B 비교" }); }
-  m.sort((a, b) => a.time - b.time);
-  state.repSeries.setMarkers(m);
+  state.repSeries.setMarkers(m.sort((a, b) => a.time - b.time));
 }
-
 function frameToData(fr) {
-  const rows = {};
-  const kSet = new Set();
-  let root = cfgOf(fr.symbol, fr.spot).root;
+  const rows = {}, kSet = new Set(); let root = cfgOf(fr.symbol, fr.spot).root;
   for (const r of fr.rows) {
     if (!r.symbol) continue;
-    rows[r.symbol] = r;
-    root = r.symbol.slice(0, -15);
-    kSet.add(parseInt(r.symbol.slice(-8), 10) / 1000);
+    rows[r.symbol] = r; root = r.symbol.slice(0, -15); kSet.add(parseInt(r.symbol.slice(-8), 10) / 1000);
   }
   const strikes = [...kSet].sort((a, b) => a - b);
-  const atm = strikes.length ? strikes.reduce((a, b) => (Math.abs(b - fr.spot) < Math.abs(a - fr.spot) ? b : a)) : Math.round(fr.spot);
   return {
-    id: fr.id, ts: fr.ts, nowMs: nyNow(fr.ts * 1000),
-    name: fr.symbol, date: fr.expiry, root, spot: fr.spot,
-    src: `과거 기록 (${fmtClock(fr.ts)})`, strikes, rows, atm,
+    id: fr.id, ts: fr.ts, nowMs: nyNow(fr.ts * 1000), name: fr.symbol, date: fr.expiry, root, spot: fr.spot,
+    src: `과거 기록 (${fmtClock(fr.ts)})`, strikes, rows,
+    atm: strikes.length ? strikes.reduce((a, b) => (Math.abs(b - fr.spot) < Math.abs(a - fr.spot) ? b : a)) : Math.round(fr.spot),
   };
 }
-
 async function fetchFrame(idx) {
   const p = state.repPoints[idx];
   if (!p) return null;
-  if (state.repMode === "archive" && state.archiveFrames) {
-    const fr = state.archiveFrames[p.id];
-    return fr ? frameToData(fr) : null;
-  }
-  const res = await api("/api/history/frame?id=" + p.id);
-  return frameToData(res.frame);
+  if (state.repMode === "archive" && state.archiveFrames) return state.archiveFrames[p.id] ? frameToData(state.archiveFrames[p.id]) : null;
+  return frameToData((await api("/api/history/frame?id=" + p.id)).frame);
 }
-
 async function jumpReplay(idx) {
   if (!state.repPoints.length) return;
-  idx = Math.max(0, Math.min(idx, state.repPoints.length - 1));
-  state.repIdx = idx;
+  state.repIdx = idx = Math.max(0, Math.min(idx, state.repPoints.length - 1));
   $("repSlider").value = idx;
   const d = await fetchFrame(idx);
   if (!d) return;
   state.replayFrame = d;
-  $("backLive").classList.remove("hidden");
-  $("repBanner").classList.remove("hidden");
+  $("backLive").classList.remove("hidden"); $("repBanner").classList.remove("hidden");
   $("repBannerTxt").textContent = `🕰️ 과거 리플레이 중: ${d.date} ${fmtClock(d.ts)} · 지수 ${fx(d.spot)} (실시간 아님)`;
-  $("status").textContent = "● 리플레이 " + fmtClock(d.ts);
-  $("status").className = "rep";
+  $("status").textContent = "● 리플레이 " + fmtClock(d.ts); $("status").className = "rep";
   $("repLabel").textContent = `선택: ${fmtClock(d.ts)} · 지수 ${fx(d.spot)} (${idx + 1}/${state.repPoints.length})`;
-  populateCmpStrikes(d);
-  render();
+  populateCmpStrikes(d); render();
 }
-
 function exitReplay() {
   state.replayFrame = null;
-  $("backLive").classList.add("hidden");
-  $("repBanner").classList.add("hidden");
-  $("status").textContent = "● 실시간 " + new Date().toLocaleTimeString();
-  $("status").className = "ok";
+  $("backLive").classList.add("hidden"); $("repBanner").classList.add("hidden");
+  $("status").textContent = "● 실시간 " + new Date().toLocaleTimeString(); $("status").className = "ok";
   render();
 }
-
 function populateCmpStrikes(d) {
-  if (!d || !d.strikes.length) return;
+  if (!d?.strikes.length) return;
   const prev = $("cmpStrike").value;
   $("cmpStrike").innerHTML = d.strikes.map((k) => `<option value="${k}">${k}</option>`).join("");
-  if (prev && d.strikes.includes(+prev)) $("cmpStrike").value = prev;
-  else $("cmpStrike").value = String(d.atm);
+  $("cmpStrike").value = prev && d.strikes.includes(+prev) ? prev : String(d.atm);
 }
-
 function renderCompare() {
   const A = state.cmpA, B = state.cmpB;
   if (!A || !B) {
-    const aTxt = A ? `A 설정됨 (${fmtClock(A.ts)}, ${fx(A.spot)})` : "A 미설정";
-    const bTxt = B ? `B 설정됨 (${fmtClock(B.ts)}, ${fx(B.spot)})` : "B 미설정";
-    $("cmpOut").textContent = `${aTxt} / ${bTxt} — 둘 다 지정하거나 [⚡ 저점→고점 자동 비교]를 누르세요.`;
+    $("cmpOut").textContent = `${A ? `A 설정됨 (${fmtClock(A.ts)})` : "A 미설정"} / ${B ? `B 설정됨 (${fmtClock(B.ts)})` : "B 미설정"} — 둘 다 지정하거나 [⚡ 저점→고점 자동 비교]를 누르세요.`;
     return;
   }
-  const cp = $("cmpCp").value;
-  const K = parseFloat($("cmpStrike").value) || A.atm;
-  const TA = yearsTo(A.date, A.nowMs), TB = yearsTo(B.date, B.nowMs);
-  const LA = leg(cp, A, K, TA), LB = leg(cp, B, K, TB);
+  const cp = $("cmpCp").value, K = parseFloat($("cmpStrike").value) || A.atm;
+  const LA = leg(cp, A, K, yearsTo(A.date, A.nowMs)), LB = leg(cp, B, K, yearsTo(B.date, B.nowMs));
   const entryPx = LA.row.ask ?? LA.mid, exitPx = LB.row.bid ?? LB.mid;
-  const pnl = entryPx && exitPx ? (exitPx - entryPx) * MULT : null;
-  const pnlPct = entryPx && exitPx ? (exitPx - entryPx) / entryPx : null;
-  const dSpot = B.spot - A.spot;
-  const dIv = LA.iv && LB.iv ? (LB.iv - LA.iv) * 100 : null;
+  const pnl = entryPx && exitPx ? (exitPx - entryPx) * MULT : null, pnlPct = entryPx && exitPx ? (exitPx - entryPx) / entryPx : null;
+  const dSpot = B.spot - A.spot, dIv = LA.iv && LB.iv ? (LB.iv - LA.iv) * 100 : null;
   const dDelta = LA.delta.v != null && LB.delta.v != null ? LB.delta.v - LA.delta.v : null;
-  const mins = (B.ts - A.ts) / 60;
-  const rowHtml = (label, fr, L, pxLabel, px) => `<tr>
-    <td><b>${label}</b></td><td>${fmtClock(fr.ts)}</td><td>${fx(fr.spot)}</td>
-    <td>${pxLabel} <b>${fx(px)}</b></td><td>${L.iv ? fx(L.iv * 100) + "%" : "–"}</td>
-    <td>${fx(L.delta.v, 3)}</td><td>${fx(L.gamma.v, 4)}</td><td>${fx(L.theta.v, 3)}</td><td>${fx(L.vega.v, 3)}</td></tr>`;
-  $("cmpOut").innerHTML = `<div><b>${A.name} ${K} ${cp === "C" ? "콜" : "풋"}</b> · 경과 ${fx(mins, 1)}분 · 지수 <b class="${pcls(dSpot)}">${dSpot >= 0 ? "+" : ""}${fx(dSpot)} pt</b>
+  const rowHtml = (label, fr, L, pxLabel, px) => `<tr><td><b>${label}</b></td><td>${fmtClock(fr.ts)}</td><td>${fx(fr.spot)}</td><td>${pxLabel} <b>${fx(px)}</b></td><td>${L.iv ? fx(L.iv * 100) + "%" : "–"}</td><td>${fx(L.delta.v, 3)}</td><td>${fx(L.gamma.v, 4)}</td><td>${fx(L.theta.v, 3)}</td><td>${fx(L.vega.v, 3)}</td></tr>`;
+  $("cmpOut").innerHTML = `<div><b>${A.name} ${K} ${cp === "C" ? "콜" : "풋"}</b> · 경과 ${fx((B.ts - A.ts) / 60, 1)}분 · 지수 <b class="${pcls(dSpot)}">${dSpot >= 0 ? "+" : ""}${fx(dSpot)} pt</b>
     · 손익 <b class="${pcls(pnl)}">${pnl != null ? (pnl >= 0 ? "+" : "") + money(pnl) + " (" + pct(pnlPct) + ")" : "–"}</b>
     · IV 변화 <b>${dIv != null ? (dIv >= 0 ? "+" : "") + fx(dIv, 1) + "%p" : "–"}</b> · 델타 변화 <b>${dDelta != null ? (dDelta >= 0 ? "+" : "") + fx(dDelta, 3) : "–"}</b></div>
-    <table><thead><tr><th>시점</th><th>시각</th><th>지수</th><th>옵션가</th><th>IV</th><th>델타</th><th>감마</th><th>세타</th><th>베가</th></tr></thead><tbody>
-      ${rowHtml("A (진입)", A, LA, "매도", entryPx)}
-      ${rowHtml("B (비교)", B, LB, "매수", exitPx)}
-    </tbody></table>`;
+    <table><thead><tr><th>시점</th><th>시각</th><th>지수</th><th>옵션가</th><th>IV</th><th>델타</th><th>감마</th><th>세타</th><th>베가</th></tr></thead><tbody>${rowHtml("A (진입)", A, LA, "매도", entryPx)}${rowHtml("B (비교)", B, LB, "매수", exitPx)}</tbody></table>`;
 }
 
-// ---------- tabs & events
-function setTab(t) {
-  state.tab = t;
-  $("tabBtnLive").className = t === "live" ? "on" : "";
-  $("tabBtnTV").className = t === "tv" ? "on" : "";
-  $("tabBtnRep").className = t === "rep" ? "on" : "";
-  $("tabLive").classList.toggle("hidden", t !== "live");
-  $("tabTV").classList.toggle("hidden", t !== "tv");
-  $("tabRep").classList.toggle("hidden", t !== "rep");
-  if (t === "live") loadLiveBars();
-  if (t === "tv") renderTV();
-  if (t === "rep") loadReplayDates();
-}
-$("tabBtnLive").onclick = () => setTab("live");
-$("tabBtnTV").onclick = () => setTab("tv");
-$("tabBtnRep").onclick = () => setTab("rep");
-$("chartFold").onclick = () => {
-  state.folded = !state.folded;
-  $("chartBody").classList.toggle("hidden", state.folded);
-  $("chartFold").textContent = state.folded ? "펴기 ▼" : "접기 ▲";
-  if (!state.folded) setTab(state.tab);
-};
-$("tfBtns").onclick = (e) => {
-  const b = e.target.closest("button[data-tf]");
-  if (!b) return;
-  state.tf = b.dataset.tf;
-  $("tfBtns").querySelectorAll("button").forEach((x) => (x.className = x === b ? "on" : ""));
-  loadLiveBars();
-};
-$("tvFeed").onchange = () => { state.tvKey = ""; renderTV(); };
-
-$("repDate").onchange = loadReplayPoints;
-$("repRefresh").onclick = loadReplayDates;
-$("repSlider").oninput = () => jumpReplay(+$("repSlider").value);
-$("jumpLow").onclick = () => jumpReplay(minMaxIdx().minI);
-$("jumpHigh").onclick = () => jumpReplay(minMaxIdx().maxI);
-$("autoLowHigh").onclick = async () => {
-  if (!state.repPoints.length) return;
-  const { minI, maxI } = minMaxIdx();
-  const [aIdx, bIdx] = minI <= maxI ? [minI, maxI] : [maxI, minI];
-  state.cmpA = await fetchFrame(aIdx);
-  state.cmpB = await fetchFrame(bIdx);
-  if (state.cmpA && state.cmpB) {
-    $("cmpCp").value = state.cmpB.spot >= state.cmpA.spot ? "C" : "P";
-    populateCmpStrikes(state.cmpA);
-    $("cmpStrike").value = String(state.cmpA.atm);
-    updateReplayMarkers();
-    renderCompare();
-    await jumpReplay(bIdx);
-  }
-};
-$("backLive").onclick = exitReplay;
-$("repBannerExit").onclick = exitReplay;
-
+// ---------- CSV, Folder & GitHub Sync
 function downloadCsv(filename, rows) {
-  const escCsv = (v) => {
-    const s = v == null ? "" : String(v);
-    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-  };
-  const csv = "\ufeff" + rows.map((r) => r.map(escCsv).join(",")).join("\r\n");
+  const escCsv = (v) => { const s = v == null ? "" : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
-  a.download = filename;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  a.href = URL.createObjectURL(new Blob(["\ufeff" + rows.map((r) => r.map(escCsv).join(",")).join("\r\n")], { type: "text/csv;charset=utf-8;" }));
+  a.download = filename; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
-
 $("exportChainCsv").onclick = () => {
-  const d = activeData();
-  if (!d) return alert("아직 체인 데이터가 없습니다.");
+  const d = activeData(); if (!d) return alert("아직 체인 데이터가 없습니다.");
   const T = yearsTo(d.date, d.nowMs || nyNow());
   const out = [["종목", "만기", "현물지수", "행사가", "콜/풋", "매수호가", "매도호가", "중간가", "필요금액", "IV%", "델타", "감마", "세타", "베가", "ITM%", "OTM%", "거래량", "거래대금"]];
-  for (const K of d.strikes) {
-    for (const cp of ["C", "P"]) {
-      const L = leg(cp, d, K, T);
-      out.push([
-        d.name, d.date, d.spot, K, cp === "C" ? "콜" : "풋",
-        L.row.bid, L.row.ask, L.mid, L.margin,
-        L.iv ? (L.iv * 100).toFixed(2) : "", L.delta.v?.toFixed(4) ?? "", L.gamma.v?.toFixed(4) ?? "",
-        L.theta.v?.toFixed(4) ?? "", L.vega.v?.toFixed(4) ?? "",
-        L.itm != null ? (L.itm * 100).toFixed(2) : "", L.itm != null ? ((1 - L.itm) * 100).toFixed(2) : "",
-        L.row.volume, L.turn != null ? Math.round(L.turn) : "",
-      ]);
-    }
+  for (const K of d.strikes) for (const cp of ["C", "P"]) {
+    const L = leg(cp, d, K, T);
+    out.push([d.name, d.date, d.spot, K, cp === "C" ? "콜" : "풋", L.row.bid, L.row.ask, L.mid, L.margin,
+      L.iv ? (L.iv * 100).toFixed(2) : "", L.delta.v?.toFixed(4) ?? "", L.gamma.v?.toFixed(4) ?? "", L.theta.v?.toFixed(4) ?? "", L.vega.v?.toFixed(4) ?? "",
+      L.itm != null ? (L.itm * 100).toFixed(2) : "", L.itm != null ? ((1 - L.itm) * 100).toFixed(2) : "", L.row.volume, L.turn != null ? Math.round(L.turn) : ""]);
   }
   downloadCsv(`${d.name}_${d.date}_chain.csv`, out);
 };
-
 $("exportDayCsv").onclick = () => {
-  const ymd = $("repDate").value;
-  if (!ymd) return alert("내보낼 날짜 기록이 없습니다.");
+  const ymd = $("repDate").value; if (!ymd) return alert("내보낼 날짜 기록이 없습니다.");
   if (state.repMode === "archive" && state.archiveFrames) {
     const out = [["시각(로컬)", "뉴욕날짜", "종목", "만기", "현물지수", "옵션심볼", "콜/풋", "행사가", "매수호가", "매도호가", "최근가", "거래량", "미결제약정", "IV", "델타", "감마", "세타", "베가"]];
     for (const fr of state.archiveFrames) {
       const tStr = new Date(fr.ts * 1000).toLocaleString("sv-SE");
       for (const r of fr.rows) {
-        const sym = r.symbol || "";
-        const cp = sym.length >= 15 ? sym.slice(-9, -8) : "";
-        const k = sym.length >= 15 ? parseInt(sym.slice(-8), 10) / 1000 : "";
-        out.push([tStr, fr.ymd, fr.symbol, fr.expiry, fr.spot, sym, cp, k, r.bid, r.ask, r.last, r.volume, r.oi, r.iv, r.delta, r.gamma, r.theta, r.vega]);
+        const s = r.symbol || "";
+        out.push([tStr, fr.ymd, fr.symbol, fr.expiry, fr.spot, s, s.length >= 15 ? s.slice(-9, -8) : "", s.length >= 15 ? parseInt(s.slice(-8), 10) / 1000 : "",
+          r.bid, r.ask, r.last, r.volume, r.oi, r.iv, r.delta, r.gamma, r.theta, r.vega]);
       }
     }
-    downloadCsv(`${state.symbol}_${ymd}.csv`, out);
-    return;
+    return downloadCsv(`${state.symbol}_${ymd}.csv`, out);
   }
   const base = location.port === "8791" ? "" : $("proxy").value.replace(/\/$/, "");
   window.open(`${base}/api/history/export.csv?symbol=${encodeURIComponent(state.symbol)}&ymd=${encodeURIComponent(ymd)}`, "_blank");
 };
-
 $("openDataDir").onclick = async () => {
-  try {
-    const r = await api("/api/open-data-dir", { method: "POST", body: "{}" });
-    $("repLabel").textContent = "폴더 열림: " + r.dir;
-  } catch (e) {
-    window.open("https://github.com/hushpuppiesdog/Zeroday/tree/main/docs/data", "_blank");
-  }
+  try { $("repLabel").textContent = "폴더 열림: " + (await api("/api/open-data-dir", { method: "POST", body: "{}" })).dir; }
+  catch (e) { window.open("https://github.com/hushpuppiesdog/Zeroday/tree/main/docs/data", "_blank"); }
 };
-
 $("syncGithub").onclick = async () => {
-  $("syncGithub").disabled = true;
-  $("repLabel").textContent = "GitHub docs/data/ 로 내보내고 푸시 중…";
+  $("syncGithub").disabled = true; $("repLabel").textContent = "GitHub docs/data/ 로 내보내고 푸시 중…";
   try {
     const r = await api("/api/history/sync", { method: "POST", body: "{}" });
     $("repLabel").textContent = `✅ ${r.message} (${r.exported}개 날짜 · ${r.symbols.join(",")})`;
-  } catch (e) {
-    $("repLabel").textContent = "⚠️ 백업 오류: " + (e.message || e);
-  }
+  } catch (e) { $("repLabel").textContent = "⚠️ 백업 오류: " + (e.message || e); }
   $("syncGithub").disabled = false;
 };
-$("setA").onclick = async () => {
-  if (state.repIdx < 0) return;
-  state.cmpA = await fetchFrame(state.repIdx);
-  if (state.cmpA) populateCmpStrikes(state.cmpA);
-  updateReplayMarkers();
-  renderCompare();
+
+// ---------- Tabs & Events
+function setTab(t) {
+  state.tab = t;
+  [["tabBtnLive", "live"], ["tabBtnTV", "tv"], ["tabBtnRep", "rep"]].forEach(([id, k]) => ($(id).className = t === k ? "on" : ""));
+  [["tabLive", "live"], ["tabTV", "tv"], ["tabRep", "rep"]].forEach(([id, k]) => $(id).classList.toggle("hidden", t !== k));
+  if (t === "live") loadLiveBars(); if (t === "tv") renderTV(); if (t === "rep") loadReplayDates();
+}
+$("tabBtnLive").onclick = () => setTab("live"); $("tabBtnTV").onclick = () => setTab("tv"); $("tabBtnRep").onclick = () => setTab("rep");
+$("chartFold").onclick = () => {
+  state.folded = !state.folded; $("chartBody").classList.toggle("hidden", state.folded);
+  $("chartFold").textContent = state.folded ? "펴기 ▼" : "접기 ▲";
+  if (!state.folded) setTab(state.tab);
 };
-$("setB").onclick = async () => {
-  if (state.repIdx < 0) return;
-  state.cmpB = await fetchFrame(state.repIdx);
-  updateReplayMarkers();
-  renderCompare();
+$("tfBtns").onclick = (e) => {
+  const b = e.target.closest("button[data-tf]"); if (!b) return;
+  state.tf = b.dataset.tf; $("tfBtns").querySelectorAll("button").forEach((x) => (x.className = x === b ? "on" : "")); loadLiveBars();
 };
+$("tvFeed").onchange = () => { state.tvKey = ""; renderTV(); };
+$("repDate").onchange = loadReplayPoints; $("repRefresh").onclick = loadReplayDates;
+$("repSlider").oninput = () => jumpReplay(+$("repSlider").value);
+$("jumpLow").onclick = () => jumpReplay(minMaxIdx().minI); $("jumpHigh").onclick = () => jumpReplay(minMaxIdx().maxI);
+$("autoLowHigh").onclick = async () => {
+  if (!state.repPoints.length) return;
+  const { minI, maxI } = minMaxIdx(), [aIdx, bIdx] = minI <= maxI ? [minI, maxI] : [maxI, minI];
+  state.cmpA = await fetchFrame(aIdx); state.cmpB = await fetchFrame(bIdx);
+  if (state.cmpA && state.cmpB) {
+    $("cmpCp").value = state.cmpB.spot >= state.cmpA.spot ? "C" : "P";
+    populateCmpStrikes(state.cmpA); $("cmpStrike").value = String(state.cmpA.atm);
+    updateReplayMarkers(); renderCompare(); await jumpReplay(bIdx);
+  }
+};
+$("backLive").onclick = exitReplay; $("repBannerExit").onclick = exitReplay;
+$("setA").onclick = async () => { if (state.repIdx >= 0) { state.cmpA = await fetchFrame(state.repIdx); populateCmpStrikes(state.cmpA); updateReplayMarkers(); renderCompare(); } };
+$("setB").onclick = async () => { if (state.repIdx >= 0) { state.cmpB = await fetchFrame(state.repIdx); updateReplayMarkers(); renderCompare(); } };
 ["cmpCp", "cmpStrike"].forEach((id) => ($(id).onchange = renderCompare));
 $("tbl").onclick = (e) => {
   const td = e.target.closest("td.k[data-k]");
-  if (!td) return;
-  const k = td.dataset.k;
-  if ([...$("cmpStrike").options].some((o) => o.value === k)) { $("cmpStrike").value = k; renderCompare(); }
+  if (td && [...$("cmpStrike").options].some((o) => o.value === td.dataset.k)) { $("cmpStrike").value = td.dataset.k; renderCompare(); }
 };
 
-// ---------- chatbot
-function fmtTime(ms) { return new Date(ms).toLocaleTimeString("en-GB"); }
+// ---------- Chatbot
 function buildContext() {
-  const d = activeData();
-  if (!d) return "데이터 없음";
-  const nowMs = d.nowMs || nyNow();
-  const T = yearsTo(d.date, nowMs);
+  const d = activeData(); if (!d) return "데이터 없음";
+  const nowMs = d.nowMs || nyNow(), T = yearsTo(d.date, nowMs);
   const K = d.strikes.reduce((a, b) => (Math.abs(b - d.spot) < Math.abs(a - d.spot) ? b : a));
   const L = (cp) => { const x = leg(cp, d, K, T); return `${cp === "C" ? "CALL" : "PUT"} ${K}: bid ${fx(x.row.bid)} ask ${fx(x.row.ask)} IV ${x.iv ? fx(x.iv * 100) + "%" : "-"} Δ${fx(x.delta.v, 3)} Γ${fx(x.gamma.v, 4)} Θ${fx(x.theta.v, 3)} Vega${fx(x.vega.v, 3)} vol ${volf(x.row.volume)}`; };
   const h = state.hist, step = Math.max(1, Math.floor(h.length / 15));
-  const samples = h.filter((_, i) => i % step === 0 || i === h.length - 1)
-    .map((p) => `${fmtTime(p.t)} spot ${fx(p.spot)} ATM콜 ${fx(p.call)} ATM풋 ${fx(p.put)} 스트래들 ${fx(p.call + p.put)} IV ${p.iv ? fx(p.iv * 100) + "%" : "-"}`);
+  const samples = h.filter((_, i) => i % step === 0 || i === h.length - 1).map((p) => `${new Date(p.t).toLocaleTimeString("en-GB")} spot ${fx(p.spot)} ATM콜 ${fx(p.call)} ATM풋 ${fx(p.put)} 스트래들 ${fx(p.call + p.put)} IV ${p.iv ? fx(p.iv * 100) + "%" : "-"}`);
   const a = state.recList.map((x) => `${x.K}(ask ${fx(x.ask)}, 목표시 ${pct(x.rT)}, 무변동 ${pct(x.rF)}, 손익비 ${fx(x.ratio, 1)})`).join("; ");
-  return [
-    `종목 ${d.name}, 현물 ${fx(d.spot)} (${d.src}), 만기 ${d.date}, 잔여 ${fx(T * 365 * 24, 2)}시간, 뉴욕시각 ${new Date(nowMs).toISOString().slice(11, 19)}`,
-    `ATM 현황: ${L("C")} | ${L("P")}`,
-    `ATM 지수/프리미엄 흐름(오래된→최신, 최근 ${h.length}틱): ` + (samples.join(" / ") || "아직 없음"),
-    `어드바이저 설정: ${state.adv.dir === "up" ? "상방(콜)" : "하방(풋)"}, 보유 ${$("advHold").value}분, 예상지수 ${$("advTarget").value || "기본"}, 목표수익률 ${$("advWant").value}%`,
-    `어드바이저 후보: ${a || "없음"}`,
-  ].join("\n");
+  return [`종목 ${d.name}, 현물 ${fx(d.spot)} (${d.src}), 만기 ${d.date}, 잔여 ${fx(T * 365 * 24, 2)}시간`, `ATM 현황: ${L("C")} | ${L("P")}`,
+    `ATM 흐름(최근 ${h.length}틱): ` + (samples.join(" / ") || "없음"),
+    `어드바이저: ${state.adv.dir === "up" ? "상방" : "하방"}, 보유 ${$("advHold").value}분, 예상 ${$("advTarget").value || "기본"}, 목표 ${$("advWant").value}% | 후보: ${a || "없음"}`].join("\n");
 }
-function esc(s) { return s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c])); }
+const escHtml = (s) => s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
 function addMsg(role, text) {
-  const div = document.createElement("div");
-  div.className = "m " + (role === "user" ? "u" : "a");
-  div.innerHTML = esc(text).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
-  $("msgs").appendChild(div);
-  $("msgs").scrollTop = $("msgs").scrollHeight;
-  return div;
+  const div = document.createElement("div"); div.className = "m " + (role === "user" ? "u" : "a");
+  div.innerHTML = escHtml(text).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
+  $("msgs").appendChild(div); $("msgs").scrollTop = $("msgs").scrollHeight; return div;
 }
 async function sendChat(text) {
-  text = text.trim();
-  if (!text) return;
-  addMsg("user", text);
-  state.chat.push({ role: "user", text });
+  if (!(text = text.trim())) return;
+  addMsg("user", text); state.chat.push({ role: "user", text });
   const wait = addMsg("model", "…생각 중");
   try {
-    const r = await api("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ messages: state.chat.slice(-12), context: buildContext() }) });
-    wait.innerHTML = esc(r.reply).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
-    state.chat.push({ role: "model", text: r.reply });
-  } catch (e) {
-    wait.textContent = "⚠️ " + (e.message || e);
-    state.chat.pop();
-  }
+    const r = await api("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages: state.chat.slice(-12), context: buildContext() }) });
+    wait.innerHTML = escHtml(r.reply).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>"); state.chat.push({ role: "model", text: r.reply });
+  } catch (e) { wait.textContent = "⚠️ " + (e.message || e); state.chat.pop(); }
   $("msgs").scrollTop = $("msgs").scrollHeight;
 }
-$("chatBtn").onclick = () => $("chat").classList.toggle("open");
-$("chatClose").onclick = () => $("chat").classList.remove("open");
+$("chatBtn").onclick = () => $("chat").classList.toggle("open"); $("chatClose").onclick = () => $("chat").classList.remove("open");
 $("chatForm").onsubmit = (e) => { e.preventDefault(); const v = $("chatIn").value; $("chatIn").value = ""; sendChat(v); };
 $("chatIn").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("chatForm").requestSubmit(); } };
 document.querySelectorAll("#chips button").forEach((b) => (b.onclick = () => sendChat(b.textContent)));
 
-// ---------- core events
+// ---------- Core Events
 function setSymbol(s) {
-  s = s.trim().toUpperCase().replace(/[^A-Z.]/g, "");
-  if (!s) return;
-  state.symbol = s; state.data = null; state.expiry = null; state.hist = []; state.bars = [];
-  state.replayFrame = null; state.cmpA = null; state.cmpB = null; state.tvKey = "";
+  if (!(s = s.trim().toUpperCase().replace(/[^A-Z.]/g, ""))) return;
+  Object.assign(state, { symbol: s, data: null, expiry: null, hist: [], bars: [], replayFrame: null, cmpA: null, cmpB: null, tvKey: "" });
   $("backLive").classList.add("hidden"); $("repBanner").classList.add("hidden");
-  localStorage.setItem("symbol", s);
-  $("symbol").value = s; $("advTarget").value = "";
+  localStorage.setItem("symbol", s); $("symbol").value = s; $("advTarget").value = "";
   $("tbl").innerHTML = ""; $("info").textContent = "만기 탐색 중…";
-  probeExpiries();
-  setTab(state.tab);
+  probeExpiries(); setTab(state.tab);
 }
-$("go").onclick = () => setSymbol($("symbol").value);
-$("symbol").onkeydown = (e) => { if (e.key === "Enter") setSymbol($("symbol").value); };
+$("go").onclick = () => setSymbol($("symbol").value); $("symbol").onkeydown = (e) => e.key === "Enter" && setSymbol($("symbol").value);
 $("expiry").onchange = () => { state.expiry = $("expiry").value; localStorage.setItem("expiry", state.expiry); state.data = null; state.hist = []; tick(); };
 $("range").onchange = tick;
 $("proxy").value = localStorage.getItem("proxy") || $("proxy").value;
 $("proxy").onchange = () => { localStorage.setItem("proxy", $("proxy").value); setSymbol(state.symbol); };
 $("interval").onchange = schedule;
 $("toggle").onclick = () => { state.paused = !state.paused; $("toggle").textContent = state.paused ? "▶" : "⏸"; schedule(); };
-function setDir(dir) {
-  state.adv.dir = dir; $("advTarget").value = "";
-  $("dirUp").className = dir === "up" ? "on" : ""; $("dirDown").className = dir === "down" ? "on" : "";
-  render();
-}
-$("dirUp").onclick = () => setDir("up");
-$("dirDown").onclick = () => setDir("down");
+const setDir = (dir) => { state.adv.dir = dir; $("advTarget").value = ""; $("dirUp").className = dir === "up" ? "on" : ""; $("dirDown").className = dir === "down" ? "on" : ""; render(); };
+$("dirUp").onclick = () => setDir("up"); $("dirDown").onclick = () => setDir("down");
 ["advHold", "advTarget", "advWant"].forEach((id) => ($(id).oninput = render));
-function schedule() {
-  clearInterval(state.timer);
-  if (!state.paused) state.timer = setInterval(tick, Math.max(1, +$("interval").value) * 1000);
-}
+function schedule() { clearInterval(state.timer); if (!state.paused) state.timer = setInterval(tick, Math.max(1, +$("interval").value) * 1000); }
 
 $("symbol").value = state.symbol;
-document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
-probeExpiries();
-loadLiveBars();
-renderTV();
-schedule();
+document.addEventListener("visibilitychange", () => !document.hidden && tick());
+probeExpiries(); loadLiveBars(); renderTV(); schedule();
