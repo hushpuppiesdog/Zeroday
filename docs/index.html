@@ -4,26 +4,44 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Live Options Greeks</title>
+<script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 <style>
-  :root { --bg:#0b0d11; --panel:#14171d; --line:#252a33; --tx:#d7dde6; --mut:#7d8794; --g:#27c28a; --r:#ff4d6a; --atm:#262d3b; --call:rgba(80,70,200,.10); --put:rgba(150,60,200,.10); --acc:#3b82f6; }
+  :root { --bg:#0b0d11; --panel:#14171d; --line:#252a33; --tx:#d7dde6; --mut:#7d8794; --g:#27c28a; --r:#ff4d6a; --atm:#262d3b; --call:rgba(80,70,200,.10); --put:rgba(150,60,200,.10); --acc:#3b82f6; --gold:#ffcf5a; }
   * { box-sizing: border-box; }
   body { margin:0; background:var(--bg); color:var(--tx); font:13px/1.35 "Segoe UI",system-ui,sans-serif; }
-  header { display:flex; flex-wrap:wrap; gap:12px; align-items:center; padding:8px 14px; background:var(--panel); border-bottom:1px solid var(--line); position:sticky; top:0; z-index:9; }
+  header { display:flex; flex-wrap:wrap; gap:10px; align-items:center; padding:8px 14px; background:var(--panel); border-bottom:1px solid var(--line); position:sticky; top:0; z-index:12; }
   header label { color:var(--mut); }
   select,input,button,textarea { background:#0b0d11; color:var(--tx); border:1px solid var(--line); border-radius:4px; padding:4px 8px; font:inherit; }
   button { cursor:pointer; } button:hover { border-color:var(--acc); }
   button.on { background:var(--acc); border-color:var(--acc); color:#fff; }
-  #symbol { width:120px; text-transform:uppercase; font-weight:bold; font-size:15px; }
-  #status { margin-left:auto; color:var(--mut); } #status.ok { color:var(--g); } #status.err { color:var(--r); }
-  #info { display:flex; gap:22px; padding:8px 14px; color:var(--mut); border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  button.warn { background:#854d0e; border-color:var(--gold); color:#fff; }
+  #symbol { width:110px; text-transform:uppercase; font-weight:bold; font-size:15px; }
+  #status { margin-left:auto; color:var(--mut); } #status.ok { color:var(--g); } #status.err { color:var(--r); } #status.rep { color:var(--gold); }
+  #recBadge { color:var(--mut); font-size:12px; }
+  #info { display:flex; gap:18px; padding:7px 14px; color:var(--mut); border-bottom:1px solid var(--line); flex-wrap:wrap; align-items:center; }
   #info b { color:var(--tx); }
-  #advisor { margin:10px 14px; padding:10px 14px; background:var(--panel); border:1px solid var(--line); border-radius:6px; }
+
+  .card { margin:10px 14px; padding:10px 14px; background:var(--panel); border:1px solid var(--line); border-radius:6px; }
+  .tabbar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:8px; }
+  .tabbar .right { margin-left:auto; display:flex; gap:8px; align-items:center; }
+  .hidden { display:none !important; }
+  .chart-area { width:100%; height:260px; position:relative; }
+  #tvBox { width:100%; height:360px; }
+  .row { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-bottom:8px; }
+  .row label { color:var(--mut); }
+  #repSlider { flex:1; min-width:180px; }
+  #repBanner { margin:10px 14px; padding:8px 14px; background:#3b2708; border:1px solid var(--gold); border-radius:6px; display:flex; gap:14px; align-items:center; flex-wrap:wrap; color:#fde68a; }
+  #cmpBox { margin-top:8px; padding-top:8px; border-top:1px solid var(--line); }
+  #cmpOut table { min-width:0; width:auto; margin-top:6px; }
+  #cmpOut th, #cmpOut td { padding:4px 10px; }
+
   #advisor h3 { margin:0 0 8px; font-size:14px; }
   .advrow { display:flex; gap:16px; flex-wrap:wrap; align-items:center; margin-bottom:8px; }
   .advrow label { color:var(--mut); }
-  #advOut .hl { font-size:15px; margin:4px 0 8px; } #advOut .hl b { color:#ffcf5a; }
+  #advOut .hl { font-size:15px; margin:4px 0 8px; } #advOut .hl b { color:var(--gold); }
   #advOut table { min-width:0; width:auto; } #advOut th, #advOut td { padding:3px 10px; }
-  #advOut .small { color:var(--mut); font-size:12px; margin-top:6px; }
+  .small { color:var(--mut); font-size:12px; margin-top:6px; }
+
   #wrap { overflow:auto; max-height:calc(100vh - 110px); }
   table { border-collapse:collapse; width:100%; min-width:1400px; font-variant-numeric:tabular-nums; }
   th,td { padding:4px 8px; text-align:right; border-bottom:1px solid #1a1e26; white-space:nowrap; }
@@ -31,16 +49,17 @@
   td.c { background:var(--call); } td.p { background:var(--put); }
   tr.itm-c td.c { background:rgba(70,60,190,.22); }
   tr.itm-p td.p { background:rgba(150,50,190,.22); }
-  td.k { text-align:center; font-weight:bold; background:#20252f; border-left:2px solid var(--line); border-right:2px solid var(--line); }
+  td.k { text-align:center; font-weight:bold; background:#20252f; border-left:2px solid var(--line); border-right:2px solid var(--line); cursor:pointer; }
   tr.atm td.k { background:#3a4560; }
-  tr.rec td.k { color:#ffcf5a; box-shadow: inset 3px 0 0 #ffcf5a; }
+  tr.rec td.k { color:var(--gold); box-shadow: inset 3px 0 0 var(--gold); }
   td.bid { color:var(--g); } td.ask { color:var(--r); }
-  td.margin { color:#ffcf5a; font-weight:600; }
+  td.margin { color:var(--gold); font-weight:600; }
   tr.spot td { background:#000; color:var(--r); text-align:center; font-weight:bold; padding:6px; }
   .est { opacity:.75; font-style:italic; }
   .pos { color:var(--g); } .neg { color:var(--r); }
   #err { color:var(--r); padding:6px 14px; white-space:pre-wrap; }
   .note { color:var(--mut); padding:6px 14px 70px; font-size:12px; }
+
   #chatBtn { position:fixed; right:18px; bottom:18px; z-index:20; padding:10px 16px; border-radius:22px; background:var(--acc); border-color:var(--acc); color:#fff; font-weight:600; }
   #chat { position:fixed; right:18px; bottom:70px; width:420px; max-width:calc(100vw - 36px); height:520px; max-height:calc(100vh - 100px); z-index:20; display:none; flex-direction:column; background:var(--panel); border:1px solid var(--line); border-radius:8px; box-shadow:0 8px 30px rgba(0,0,0,.5); }
   #chat.open { display:flex; }
@@ -63,10 +82,81 @@
   <label>갱신(초) <input id="interval" type="number" value="2" min="1" max="30" style="width:46px"></label>
   <label>프록시 <input id="proxy" value="http://127.0.0.1:8791" style="width:170px"></label>
   <button id="toggle">⏸</button>
+  <span id="recBadge"></span>
   <span id="status">연결 중…</span>
 </header>
 <div id="info"></div>
-<section id="advisor">
+
+<section id="chartBox" class="card">
+  <div class="tabbar">
+    <button id="tabBtnLive" class="on">📈 실시간 차트 (Webull)</button>
+    <button id="tabBtnTV">📺 TradingView 위젯</button>
+    <button id="tabBtnRep">🕰️ 과거 리플레이 · 고점 비교</button>
+    <div class="right">
+      <a id="tvOpen" href="https://www.tradingview.com/chart/" target="_blank" rel="noopener"><button type="button">트뷰 새창 ↗</button></a>
+      <button id="chartFold">접기 ▲</button>
+    </div>
+  </div>
+  <div id="chartBody">
+    <div id="tabLive">
+      <div class="row">
+        <span>봉 간격</span>
+        <span id="tfBtns">
+          <button data-tf="M1" class="on">1분</button>
+          <button data-tf="M5">5분</button>
+          <button data-tf="M15">15분</button>
+          <button data-tf="M60">1시간</button>
+        </span>
+        <span id="barStat" class="small" style="margin:0"></span>
+      </div>
+      <div id="liveChart" class="chart-area"></div>
+    </div>
+
+    <div id="tabTV" class="hidden">
+      <div class="row">
+        <label id="tvFeedWrap" class="hidden">SPX 피드 <select id="tvFeed">
+          <option value="OANDA:SPX500USD">OANDA:SPX500USD (CFD 실시간)</option>
+          <option value="TVC:SPX">TVC:SPX (지수 · 지연 가능)</option>
+        </select></label>
+        <span class="small" style="margin:0">※ 거래소 규정상 외부 위젯은 미국 주식·지수가 지연될 수 있습니다. 실시간 유료 계정은 오른쪽 [트뷰 새창 ↗]를 이용하세요.</span>
+      </div>
+      <div id="tvBox"></div>
+    </div>
+
+    <div id="tabRep" class="hidden">
+      <div class="row">
+        <label>날짜 <select id="repDate"></select></label>
+        <button id="repRefresh">새로고침</button>
+        <button id="jumpLow">▼ 저점으로</button>
+        <button id="jumpHigh">▲ 고점으로</button>
+        <button id="autoLowHigh" class="on">⚡ 저점→고점 자동 비교</button>
+        <button id="backLive" class="warn hidden">🔴 실시간 복귀</button>
+      </div>
+      <div class="row">
+        <input id="repSlider" type="range" min="0" max="0" value="0">
+        <span id="repLabel" class="small" style="margin:0">기록 불러오는 중…</span>
+      </div>
+      <div id="repChart" class="chart-area" style="height:210px"></div>
+      <div id="cmpBox">
+        <div class="row">
+          <b>구간 그릭스 비교</b>
+          <button id="setA">A: 현재 시점 진입 고정</button>
+          <button id="setB">B: 현재 시점 청산(고점) 고정</button>
+          <label>옵션 <select id="cmpCp"><option value="C">콜 (CALL)</option><option value="P">풋 (PUT)</option></select></label>
+          <label>행사가 <select id="cmpStrike"></select></label>
+        </div>
+        <div id="cmpOut" class="small">차트 위 시점을 클릭하거나 [⚡ 저점→고점 자동 비교]를 누르면 진입 시점과 고점의 그릭스·수익률을 비교합니다.</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<div id="repBanner" class="hidden">
+  <span id="repBannerTxt"></span>
+  <button id="repBannerExit" class="warn">🔴 실시간으로 돌아가기</button>
+</div>
+
+<section id="advisor" class="card">
   <h3>🎯 매수 어드바이저</h3>
   <div class="advrow">
     <span>① 방향</span>

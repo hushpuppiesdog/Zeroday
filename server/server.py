@@ -1,23 +1,28 @@
-﻿"""Local Webull proxy for the 0DTE Greeks dashboard.
+﻿"""Local Webull proxy + history recorder for the 0DTE Greeks dashboard.
 
 Runs on YOUR PC only. Your app key/secret never leave this machine; the static
 GitHub Pages site just talks to http://localhost:8791.
 
-    python server.py            # real Webull data
-    python server.py --mock     # fake data (UI testing, no keys needed)
+    python server.py                 # real Webull data + auto-record to history.db
+    python server.py --mock          # fake data + seeded history (UI testing, no keys)
+    python server.py --record SPX    # also record SPX in background even if tab is closed
 """
 import argparse
+import datetime as dt
 import json
 import math
 import os
 import random
+import sqlite3
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+DB_PATH = os.path.join(HERE, "history.db")
 
 
 def load_env():
@@ -28,6 +33,23 @@ def load_env():
             if line and not line.startswith("#") and "=" in line:
                 k, v = line.split("=", 1)
                 os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+
+def ny_now(ts=None):
+    """Return US/Eastern wall-clock datetime without needing external tzdata on Windows."""
+    utc = dt.datetime.fromtimestamp(ts if ts is not None else time.time(), dt.timezone.utc)
+    y = utc.year
+    # DST: 2nd Sunday of March 07:00 UTC -> 1st Sunday of November 06:00 UTC
+    mar1 = dt.datetime(y, 3, 1, 7, tzinfo=dt.timezone.utc)
+    dst_start = mar1 + dt.timedelta(days=(6 - mar1.weekday()) % 7 + 7)
+    nov1 = dt.datetime(y, 11, 1, 6, tzinfo=dt.timezone.utc)
+    dst_end = nov1 + dt.timedelta(days=(6 - nov1.weekday()) % 7)
+    offset = -4 if dst_start <= utc < dst_end else -5
+    return (utc + dt.timedelta(hours=offset)).replace(tzinfo=None)
+
+
+def ny_ymd(ts=None):
+    return ny_now(ts).strftime("%Y-%m-%d")
 
 
 # ---------------------------------------------------------------- normalizing
@@ -43,6 +65,11 @@ FIELD_ALIASES = {
     "theta": ["theta"],
     "vega": ["vega"],
     "rho": ["rho"],
+}
+
+BAR_SPAN_SEC = {
+    "S5": 5, "S15": 15, "M1": 60, "M5": 300, "M15": 900,
+    "M30": 1800, "M60": 3600, "M120": 7200, "M240": 14400, "D": 86400,
 }
 
 
@@ -84,10 +111,129 @@ def extract_items(payload):
     if isinstance(payload, list):
         return payload
     if isinstance(payload, dict):
-        for key in ("data", "result", "list", "items", "snapshots"):
+        for key in ("data", "result", "list", "items", "snapshots", "bars"):
             if key in payload:
                 return extract_items(payload[key])
     return []
+
+
+def norm_bars(payload, scale=1.0):
+    raw_items = extract_items(payload)
+    # get_batch_history_bar may return [{symbol: ..., bars: [...]}] or flat list of bars
+    if raw_items and isinstance(raw_items[0], dict) and any(k in raw_items[0] for k in ("bars", "data", "kline", "items")):
+        nested = []
+        for entry in raw_items:
+            nested.extend(extract_items(entry))
+        raw_items = nested
+    out = {}
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        flat = {str(k).lower(): v for k, v in item.items()}
+        t_raw = None
+        for tk in ("time", "timestamp", "t", "trade_time", "start_time"):
+            if tk in flat:
+                t_raw = num(flat[tk])
+                if t_raw is not None:
+                    break
+        if t_raw is None:
+            continue
+        t_sec = int(t_raw / 1000) if t_raw > 1e11 else int(t_raw)
+        c = num(flat.get("close") or flat.get("c") or flat.get("price"))
+        o = num(flat.get("open") or flat.get("o")) or c
+        h = num(flat.get("high") or flat.get("h")) or c
+        lo = num(flat.get("low") or flat.get("l")) or c
+        v = num(flat.get("volume") or flat.get("v") or flat.get("vol")) or 0
+        if c is None:
+            continue
+        out[t_sec] = {
+            "time": t_sec,
+            "open": round(o * scale, 4),
+            "high": round(h * scale, 4),
+            "low": round(lo * scale, 4),
+            "close": round(c * scale, 4),
+            "volume": int(v),
+        }
+    return [out[k] for k in sorted(out)]
+
+
+# --------------------------------------------------------------- history store
+class HistoryStore:
+    def __init__(self, path=DB_PATH):
+        self.conn = sqlite3.connect(path, check_same_thread=False)
+        self.lock = threading.Lock()
+        self.last_saved = {}
+        with self.conn:
+            self.conn.execute(
+                """CREATE TABLE IF NOT EXISTS frames (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts REAL NOT NULL,
+                    ymd TEXT NOT NULL,
+                    symbol TEXT NOT NULL,
+                    expiry TEXT NOT NULL,
+                    spot REAL NOT NULL,
+                    src TEXT,
+                    rows_json TEXT NOT NULL
+                )"""
+            )
+            self.conn.execute("CREATE INDEX IF NOT EXISTS idx_frames_sym_ymd ON frames(symbol, ymd, ts)")
+
+    def record(self, symbol, expiry, spot, src, rows, ymd=None, min_interval=5.0, ts_override=None):
+        if not symbol or not expiry or spot is None or not rows:
+            return None
+        ts = ts_override if ts_override is not None else time.time()
+        ymd = ymd or ny_ymd(ts)
+        key = (symbol, expiry)
+        with self.lock:
+            if ts_override is None and ts - self.last_saved.get(key, 0) < min_interval:
+                return None
+            self.last_saved[key] = ts
+            cur = self.conn.execute(
+                "INSERT INTO frames(ts, ymd, symbol, expiry, spot, src, rows_json) VALUES (?,?,?,?,?,?,?)",
+                (ts, ymd, symbol, expiry, spot, src or "", json.dumps(rows, separators=(",", ":"))),
+            )
+            self.conn.commit()
+            return cur.lastrowid
+
+    def count_today(self, symbol, ymd):
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT COUNT(*) FROM frames WHERE symbol=? AND ymd=?", (symbol, ymd)
+            ).fetchone()
+            return row[0] if row else 0
+
+    def dates(self, symbol):
+        with self.lock:
+            cur = self.conn.execute(
+                """SELECT ymd, COUNT(*), MIN(spot), MAX(spot), MIN(ts), MAX(ts)
+                   FROM frames WHERE symbol=? GROUP BY ymd ORDER BY ymd DESC""",
+                (symbol,),
+            )
+            return [
+                {"ymd": r[0], "count": r[1], "min_spot": r[2], "max_spot": r[3], "first_ts": r[4], "last_ts": r[5]}
+                for r in cur.fetchall()
+            ]
+
+    def points(self, symbol, ymd):
+        with self.lock:
+            cur = self.conn.execute(
+                "SELECT id, ts, spot, expiry FROM frames WHERE symbol=? AND ymd=? ORDER BY ts ASC",
+                (symbol, ymd),
+            )
+            return [{"id": r[0], "ts": r[1], "spot": r[2], "expiry": r[3]} for r in cur.fetchall()]
+
+    def frame(self, frame_id):
+        with self.lock:
+            r = self.conn.execute(
+                "SELECT id, ts, ymd, symbol, expiry, spot, src, rows_json FROM frames WHERE id=?",
+                (frame_id,),
+            ).fetchone()
+            if not r:
+                return None
+            return {
+                "id": r[0], "ts": r[1], "ymd": r[2], "symbol": r[3],
+                "expiry": r[4], "spot": r[5], "src": r[6], "rows": json.loads(r[7]),
+            }
 
 
 # ------------------------------------------------------------------ providers
@@ -139,6 +285,25 @@ class WebullProvider:
                 last_err = e
         raise RuntimeError(f"underlying price unavailable for {symbol}: {last_err}")
 
+    def bars(self, symbol, timespan="M1", count=240):
+        span = timespan if timespan in BAR_SPAN_SEC else "M1"
+        last_err = None
+        for target, scale, src in ((symbol, 1.0, "Webull"), ("SPY", 10.0, "SPY×10 추정") if symbol == "SPX" else (None, 1, "")):
+            if not target:
+                continue
+            for cat in ("US_ETF", "US_STOCK"):
+                try:
+                    res = self.dc.market_data.get_batch_history_bar(
+                        [target], cat, span, count=str(count), real_time_required="Y"
+                    )
+                    if res.status_code == 200:
+                        bars = norm_bars(res.json(), scale=scale)
+                        if bars:
+                            return {"bars": bars, "source": src}
+                except Exception as e:  # noqa: BLE001
+                    last_err = e
+        raise RuntimeError(f"bars unavailable for {symbol}: {last_err}")
+
 
 class MockProvider:
     """Black-Scholes-ish fake feed so the UI can be developed offline."""
@@ -148,27 +313,92 @@ class MockProvider:
 
     def underlying(self, symbol):
         s = self.spot.get(symbol, 100.0)
-        s *= 1 + random.gauss(0, 0.00005)
+        s *= 1 + random.gauss(0, 0.00012)
         self.spot[symbol] = s
         return round(s, 2)
 
+    def _option_row(self, sym, spot, iv_shift=0.0, t=0.00045):
+        root = sym[:-15]
+        cp, strike = sym[-9], int(sym[-8:]) / 1000
+        s = spot if spot is not None else self.spot.get(root, 100.0)
+        iv = max(0.05, 0.13 + iv_shift + 0.0000008 * (strike - s) ** 2 + random.gauss(0, 0.0015))
+        d1 = (math.log(s / strike) + 0.5 * iv * iv * t) / (iv * math.sqrt(t))
+        cdf = lambda x: 0.5 * (1 + math.erf(x / math.sqrt(2)))
+        call = s * cdf(d1) - strike * cdf(d1 - iv * math.sqrt(t))
+        px = max(call if cp == "C" else call - s + strike, 0.05)
+        spread = max(0.05, round(px * 0.015, 2))
+        return {
+            "symbol": sym, "bid": round(max(px - spread / 2, 0.05), 2), "ask": round(px + spread / 2, 2),
+            "last": round(px, 2), "volume": random.randint(200, 9000),
+            "oi": random.randint(200, 6000), "iv": None, "delta": None,
+            "gamma": None, "theta": None, "vega": None, "rho": None,
+        }
+
     def snapshots(self, symbols, raw=False):
+        return [self._option_row(sym, None) for sym in symbols]
+
+    def bars(self, symbol, timespan="M1", count=180):
+        step = BAR_SPAN_SEC.get(timespan, 60)
+        now = int(time.time() // step * step)
+        end = self.spot.get(symbol, 100.0)
+        n = min(int(count), 200)
+        rng = random.Random(hash((symbol, timespan)) & 0xFFFFFFFF)
+        closes = [end]
+        for i in range(n - 1):
+            closes.append(closes[-1] * (1 - rng.gauss(0, 0.0007)))
+        closes.reverse()
+        bars = []
+        for i, c in enumerate(closes):
+            o = closes[i - 1] if i else c * (1 + rng.gauss(0, 0.0003))
+            hi = max(o, c) * (1 + abs(rng.gauss(0, 0.0004)))
+            lo = min(o, c) * (1 - abs(rng.gauss(0, 0.0004)))
+            bars.append({
+                "time": now - (n - 1 - i) * step,
+                "open": round(o, 2), "high": round(hi, 2), "low": round(lo, 2), "close": round(c, 2),
+                "volume": rng.randint(500, 12000),
+            })
+        return {"bars": bars, "source": "MOCK"}
+
+
+def seed_mock_history(store, provider):
+    """Seed realistic intraday curve (dip -> rally to peak -> pullback) for today's SPX if empty."""
+    ymd = ny_ymd()
+    if store.count_today("SPX", ymd) > 0:
+        return
+    exp_short = ymd.replace("-", "")[2:]
+    now = time.time()
+    ny = ny_now(now)
+    # Place the 75-minute sample ending at min(now, 15:30 NY) so remaining time to 16:00 close is positive
+    close_ny = ny.replace(hour=16, minute=0, second=0, microsecond=0)
+    end_ny = min(ny, ny.replace(hour=15, minute=30, second=0, microsecond=0))
+    if end_ny < ny.replace(hour=10, minute=45, second=0, microsecond=0):
+        end_ny = ny.replace(hour=11, minute=45, second=0, microsecond=0)
+    end_ts = now - (ny - end_ny).total_seconds()
+    n = 75
+    rng = random.Random(42)
+    for i in range(n):
+        frac = i / (n - 1)
+        if frac < 0.25:
+            base = 6002 - 18 * math.sin(frac / 0.25 * math.pi / 2)
+            iv_shift = 0.025 * (frac / 0.25)  # IV rises during selloff
+        elif frac < 0.72:
+            u = (frac - 0.25) / 0.47
+            base = 5984 + 44 * math.sin(u * math.pi / 2)
+            iv_shift = 0.025 - 0.015 * u
+        else:
+            u = (frac - 0.72) / 0.28
+            base = 6028 - 28 * u
+            iv_shift = 0.010
+        spot = round(base + rng.gauss(0, 0.8), 2)
+        ts = end_ts - (n - 1 - i) * 60
+        rem_sec = max((close_ny - ny_now(ts)).total_seconds(), 300)
+        t_left = rem_sec / (365 * 24 * 3600)
         rows = []
-        for sym in symbols:
-            root = sym[:-15]
-            cp, strike = sym[-9], int(sym[-8:]) / 1000
-            spot = self.spot.get(root, 100.0)
-            iv = 0.12 + 0.0000008 * (strike - spot) ** 2 + random.gauss(0, 0.002)
-            t = 0.004
-            d1 = (math.log(spot / strike) + 0.5 * iv * iv * t) / (iv * math.sqrt(t))
-            cdf = lambda x: 0.5 * (1 + math.erf(x / math.sqrt(2)))
-            call = spot * cdf(d1) - strike * cdf(d1 - iv * math.sqrt(t))
-            px = max(call if cp == "C" else call - spot + strike, 0.05)
-            rows.append({"symbol": sym, "bid": round(px - 0.1, 2), "ask": round(px + 0.1, 2),
-                         "last": round(px, 2), "volume": random.randint(100, 9000),
-                         "oi": random.randint(100, 5000), "iv": None, "delta": None,
-                         "gamma": None, "theta": None, "vega": None, "rho": None})
-        return rows
+        for k in range(5965, 6045, 5):
+            for cp in ("C", "P"):
+                sym = f"SPXW{exp_short}{cp}{k * 1000:08d}"
+                rows.append(provider._option_row(sym, spot, iv_shift=iv_shift, t=t_left))
+        store.record("SPX", ymd, spot, "MOCK (시드 기록)", rows, ymd=ymd, min_interval=0, ts_override=ts)
 
 
 # ----------------------------------------------------------------------- chat
@@ -190,8 +420,8 @@ def chat(body):
         "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT + "\n\n[실시간 컨텍스트]\n" + body.get("context", "")}]},
         "contents": contents,
     }
-    import urllib.request
     import urllib.error
+    import urllib.request
     req = urllib.request.Request(
         f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
         data=json.dumps(payload).encode(),
@@ -208,8 +438,9 @@ def chat(body):
 
 # ----------------------------------------------------------------------- http
 PROVIDER = None
+STORE = None
 _CACHE = {}  # key -> (expires_at, value); protects Webull rate limits when several tabs poll
-_CACHE_LOCK = __import__("threading").Lock()
+_CACHE_LOCK = threading.Lock()
 
 
 def cached(key, ttl, fn):
@@ -225,6 +456,29 @@ def cached(key, ttl, fn):
     with _CACHE_LOCK:
         _CACHE[key] = (now + ttl, val)
     return val
+
+
+def start_background_recorder(symbols, interval=15):
+    """Optional headless recorder (--record SPX,SPY) when browser tabs aren't open."""
+    special = {"SPX": ("SPXW", 5), "NDX": ("NDXP", 25), "RUT": ("RUTW", 5), "XSP": ("XSP", 1)}
+
+    def loop():
+        while True:
+            for name in symbols:
+                try:
+                    spot = PROVIDER.underlying(name)
+                    ymd = ny_ymd()
+                    root, step = special.get(name, (name, 1 if spot < 600 else 5))
+                    atm = round(spot / step) * step
+                    exp = ymd.replace("-", "")[2:]
+                    syms = [f"{root}{exp}{cp}{(atm + i * step) * 1000:08d}" for i in range(-12, 13) for cp in ("C", "P")]
+                    rows = PROVIDER.snapshots(syms)
+                    STORE.record(name, ymd, spot, "bg-recorder", rows, ymd=ymd, min_interval=interval - 1)
+                except Exception:  # noqa: BLE001
+                    pass
+            time.sleep(interval)
+
+    threading.Thread(target=loop, daemon=True).start()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -273,7 +527,26 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path == "/api/snapshots":
                 syms = [s for s in q["symbols"].split(",") if s]
                 rows = cached(("s", tuple(syms)), 0.8, lambda: PROVIDER.snapshots(syms))
-                self._send(200, {"rows": rows, "ts": time.time()})
+                if "under" in q and "spot" in q and "expiry" in q:
+                    STORE.record(q["under"], q["expiry"], num(q["spot"]), q.get("src", ""), rows)
+                rec_n = STORE.count_today(q["under"], ny_ymd()) if "under" in q else None
+                self._send(200, {"rows": rows, "ts": time.time(), "recCount": rec_n})
+            elif u.path == "/api/bars":
+                sym = q["symbol"]
+                span = q.get("timespan", "M1")
+                count = int(q.get("count", 240))
+                res = cached(("b", sym, span, count), 5.0, lambda: PROVIDER.bars(sym, span, count))
+                self._send(200, {"symbol": sym, "timespan": span, **res})
+            elif u.path == "/api/history/dates":
+                self._send(200, {"dates": STORE.dates(q["symbol"])})
+            elif u.path == "/api/history":
+                self._send(200, {"points": STORE.points(q["symbol"], q["ymd"])})
+            elif u.path == "/api/history/frame":
+                fr = STORE.frame(int(q["id"]))
+                if not fr:
+                    self._send(404, {"error": "frame not found"})
+                else:
+                    self._send(200, {"frame": fr})
             elif u.path == "/api/raw":  # debug: see Webull's untouched response
                 self._send(200, {"raw": PROVIDER.snapshots(q["symbols"].split(","), raw=True)})
             else:
@@ -286,14 +559,21 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    global PROVIDER
+    global PROVIDER, STORE
     ap = argparse.ArgumentParser()
     ap.add_argument("--mock", action="store_true")
     ap.add_argument("--port", type=int, default=8791)
+    ap.add_argument("--db", default=DB_PATH)
+    ap.add_argument("--record", default="", help="comma-separated symbols to record in background")
     args = ap.parse_args()
     load_env()
+    STORE = HistoryStore(args.db)
     PROVIDER = MockProvider() if args.mock else WebullProvider()
-    print(f"Proxy on http://127.0.0.1:{args.port}  ({'MOCK' if args.mock else 'Webull'})")
+    if args.mock:
+        seed_mock_history(STORE, PROVIDER)
+    if args.record:
+        start_background_recorder([s.strip().upper() for s in args.record.split(",") if s.strip()])
+    print(f"Proxy on http://127.0.0.1:{args.port}  ({'MOCK' if args.mock else 'Webull'})  DB: {args.db}")
     ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()
 
 

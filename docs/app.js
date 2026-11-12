@@ -8,14 +8,20 @@ const SPECIAL = {
 };
 const MULT = 100;
 const R = 0.045;
+const YEAR_S = 365 * 24 * 3600;
+const SPAN_SEC = { M1: 60, M5: 300, M15: 900, M60: 3600 };
 const $ = (id) => document.getElementById(id);
-const DEBUG_NO_SPOT = new URLSearchParams(location.search).get("noSpot") === "1"; // force parity fallback (testing)
+const DEBUG_NO_SPOT = new URLSearchParams(location.search).get("noSpot") === "1";
 
 const state = {
   symbol: (localStorage.getItem("symbol") || "SPX").toUpperCase(),
   expiry: localStorage.getItem("expiry") || null,
   dates: [], paused: false, timer: null, busy: false, data: null, gen: 0,
   lastSpot: {}, hist: [], adv: { dir: "up" }, recs: new Set(), recList: [], chat: [],
+  tab: "live", tf: "M1", folded: false, tvKey: "",
+  bars: [], barSrc: "", liveChart: null, liveSeries: null,
+  repDates: [], repPoints: [], repIdx: -1, replayFrame: null,
+  repChart: null, repSeries: null, cmpA: null, cmpB: null,
 };
 
 function stepFor(price) { return price < 20 ? 0.5 : price < 600 ? 1 : 5; }
@@ -25,11 +31,13 @@ function cfgOf(name, spot) {
 }
 
 // ---------- New York time helpers
-function nyNow() {
-  const f = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hourCycle: "h23",
-    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
-  const p = Object.fromEntries(f.formatToParts(new Date()).map((x) => [x.type, x.value]));
-  return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second); // NY wall clock as UTC ms
+function nyNow(epochMs = Date.now()) {
+  const f = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York", hourCycle: "h23",
+    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
+  });
+  const p = Object.fromEntries(f.formatToParts(new Date(epochMs)).map((x) => [x.type, x.value]));
+  return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second);
 }
 const pad = (n, w = 2) => String(n).padStart(w, "0");
 const ymdOf = (ms) => { const d = new Date(ms); return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`; };
@@ -48,11 +56,10 @@ function occ(root, date, cp, strike) {
   const [y, m, d] = date.split("-");
   return root + y.slice(2) + m + d + cp + pad(Math.round(strike * 1000), 8);
 }
-const YEAR_S = 365 * 24 * 3600;
-function yearsTo(date) {
+function yearsTo(date, nowMs = nyNow()) {
   const [y, m, d] = date.split("-").map(Number);
   const close = Date.UTC(y, m - 1, d, 16, 0, 0);
-  return Math.max((close - nyNow()) / 1000, 60) / YEAR_S;
+  return Math.max((close - nowMs) / 1000, 60) / YEAR_S;
 }
 function dayLabel(date) {
   const today = candidateDates()[0];
@@ -60,6 +67,7 @@ function dayLabel(date) {
   const dow = ["일", "월", "화", "수", "목", "금", "토"][new Date(date + "T00:00:00Z").getUTCDay()];
   return `${date} (${dow}) ${diff}D`;
 }
+const fmtClock = (sec) => new Date(sec * 1000).toLocaleTimeString("ko-KR", { hour12: false });
 
 // ---------- Black-Scholes
 const erf = (x) => {
@@ -96,11 +104,9 @@ function bsGreeks(cp, S, K, T, v) {
   };
 }
 
-// ITM probability, Webull style: lognormal N(d2) with the option's own IV.
-// Calibrated against Webull's chain screenshot: they use whole calendar days (0D counts as 1 day, T = days/365)
-// rather than the time left until the close (this reproduced Webull's 59.06% / 50.35% / 52.01% within ~0.3pp).
-function probItm(cp, S, K, date, iv) {
-  const days = Math.max(Math.round((Date.parse(date) - Math.floor(nyNow() / 86400000) * 86400000) / 86400000), 1);
+// ITM probability, Webull style: lognormal N(d2) with the option's own IV, whole calendar days (0D = 1 day).
+function probItm(cp, S, K, date, iv, nowMs = nyNow()) {
+  const days = Math.max(Math.round((Date.parse(date) - Math.floor(nowMs / 86400000) * 86400000) / 86400000), 1);
   const T = days / 365, sq = iv * Math.sqrt(T);
   const d2 = (Math.log(S / K) + (R - 0.5 * iv * iv) * T) / sq;
   return cp === "C" ? cdf(d2) : cdf(-d2);
@@ -115,7 +121,6 @@ async function api(path, opts) {
 }
 const hasQuote = (x) => x.bid != null || x.ask != null || x.last != null;
 
-// Spot: Webull underlying quote first; otherwise put-call parity from near-ATM options (works for SPX index).
 async function parityFetch(seed, cfg, date, steps) {
   const atm = Math.round(seed / cfg.step) * cfg.step;
   const ks = [];
@@ -160,7 +165,7 @@ async function probeExpiries() {
   const name = state.symbol;
   const dates = candidateDates();
   const ck = "exp:" + name + ":" + dates[0];
-  try { // reuse a probe made within the last 10 minutes (saves ~20 requests per symbol switch)
+  try {
     const c = JSON.parse(localStorage.getItem(ck) || "null");
     if (c && Date.now() - c.t < 600000) { fillExpiry(c.d); return; }
   } catch (e) { /* ignore */ }
@@ -188,7 +193,7 @@ function fillExpiry(dates) {
 }
 
 async function tick() {
-  if (state.busy || !state.expiry || document.hidden) return; // don't poll Webull from a background tab
+  if (state.busy || !state.expiry || document.hidden) return;
   state.busy = true;
   const name = state.symbol, date = state.expiry;
   $("err").textContent = "";
@@ -202,18 +207,25 @@ async function tick() {
     const strikes = [];
     for (let i = -half; i <= half; i++) strikes.push(atm + i * cfg.step);
     const syms = strikes.flatMap((k) => [occ(cfg.root, date, "C", k), occ(cfg.root, date, "P", k)]);
-    const res = await api("/api/snapshots?symbols=" + syms.join(","));
+    const qs = new URLSearchParams({ symbols: syms.join(","), under: name, expiry: date, spot: String(spot), src });
+    const res = await api("/api/snapshots?" + qs.toString());
     const rows = {};
     for (const r of res.rows) if (r.symbol) rows[r.symbol] = r;
     if (name === state.symbol && date === state.expiry) {
       state.data = { name, date, root: cfg.root, spot, src, strikes, rows, atm };
       pushHistory(state.data);
+      updateLiveBar(spot);
     }
-    $("status").textContent = "● 실시간 " + new Date().toLocaleTimeString();
-    $("status").className = "ok";
+    if (res.recCount != null) $("recBadge").textContent = `● 녹화 ${res.recCount}건`;
+    if (!state.replayFrame) {
+      $("status").textContent = "● 실시간 " + new Date().toLocaleTimeString();
+      $("status").className = "ok";
+    }
   } catch (e) {
-    $("status").textContent = "● 오류";
-    $("status").className = "err";
+    if (!state.replayFrame) {
+      $("status").textContent = "● 오류";
+      $("status").className = "err";
+    }
     $("err").textContent = String(e.message || e) + "\n(로컬 프록시 실행 중? python server/server.py)";
   }
   state.busy = false;
@@ -241,8 +253,9 @@ function leg(cp, d, K, T) {
   const price = row.last != null ? row.last : mid;
   return {
     row, mid, iv, ivEst, delta: pick("delta"), gamma: pick("gamma"), theta: pick("theta"), vega: pick("vega"),
-    itm: iv ? probItm(cp, d.spot, K, d.date, iv) : null, turn: row.volume != null && price != null ? row.volume * price * MULT : null,
-    margin: row.ask != null ? row.ask * MULT : null, // long option: pay ask x 100, no extra margin
+    itm: iv ? probItm(cp, d.spot, K, d.date, iv, d.nowMs || nyNow()) : null,
+    turn: row.volume != null && price != null ? row.volume * price * MULT : null,
+    margin: row.ask != null ? row.ask * MULT : null,
   };
 }
 function cell(L, col, side) {
@@ -264,7 +277,6 @@ function cell(L, col, side) {
   }
 }
 
-// ---------- ATM history (for the chatbot: "index moved but premium didn't drop")
 function pushHistory(d) {
   const T = yearsTo(d.date);
   const K = d.strikes.reduce((a, b) => (Math.abs(b - d.spot) < Math.abs(a - d.spot) ? b : a));
@@ -294,7 +306,7 @@ function advise(d, T) {
     const L = leg(cp, d, K, T);
     const ask = L.row.ask, bid = L.row.bid;
     if (!ask || ask < 0.1 || !L.iv) continue;
-    const adj = bid != null ? (ask - bid) / 2 : 0; // exit slippage: sell at mid-minus-half-spread (~bid)
+    const adj = bid != null ? (ask - bid) / 2 : 0;
     const val = (S) => Math.max(bsPrice(cp, S, K, Tnew, L.iv) - adj, 0);
     const rT = (val(target) - ask) / ask, rF = (val(d.spot) - ask) / ask, rA = (val(against) - ask) / ask;
     const ratio = rT / Math.max(-rF, 0.05);
@@ -312,8 +324,7 @@ function renderAdvisor(d, T) {
   let rows, hl;
   if (a.ok.length) {
     const ks = a.ok.map((x) => x.K);
-    const lo = Math.min(...ks), hi = Math.max(...ks);
-    hl = `④ 사기 좋은 옵션: <b>행사가 ${lo} ~ ${hi}</b> (조건 충족 ${a.ok.length}개 중 손익비 상위 아래 5개)`;
+    hl = `④ 사기 좋은 옵션: <b>행사가 ${Math.min(...ks)} ~ ${Math.max(...ks)}</b> (조건 충족 ${a.ok.length}개 중 손익비 상위 아래 5개)`;
     rows = a.ok.slice(0, 5);
   } else {
     rows = a.all.slice().sort((x, y) => y.rT - x.rT).slice(0, 5);
@@ -325,13 +336,15 @@ function renderAdvisor(d, T) {
     rows.map((x) => `<tr><td><b>${x.K}</b></td><td>${fx(x.ask)}</td><td>${money(x.cost)}</td><td>${fx(x.delta, 3)}</td>
       <td class="${pcls(x.rT)}">${pct(x.rT)}</td><td class="${pcls(x.rF)}">${pct(x.rF)}</td><td class="${pcls(x.rA)}">${pct(x.rA)}</td>
       <td>${fx(x.ratio, 1)}</td><td>${x.spreadPct != null ? (x.spreadPct * 100).toFixed(1) + "%" : "–"}</td></tr>`).join("")}</tbody></table>
-    <div class="small">가정: 현재 IV 유지, 보유시간만큼 세타 경과 후 Black-Scholes 재평가, 청산은 매수호가 근처(반스프레드 차감). 손익비 = 목표 수익률 ÷ 지수 무변동 시 손실. IV가 변하면 결과가 크게 달라질 수 있는 단순 모델이며 투자 권유가 아닙니다.</div>`;
+    <div class="small">가정: 현재 IV 유지, 보유시간만큼 세타 경과 후 Black-Scholes 재평가, 청산은 매수호가 근처(반스프레드 차감). 투자 권유 아님.</div>`;
 }
 
+function activeData() { return state.replayFrame || state.data; }
+
 function render() {
-  const d = state.data;
+  const d = activeData();
   if (!d) { $("tbl").innerHTML = ""; return; }
-  const T = yearsTo(d.date);
+  const T = yearsTo(d.date, d.nowMs || nyNow());
   renderAdvisor(d, T);
   const callHdr = COLS.map((c) => `<th>${HEAD[c]}</th>`).join("");
   const putHdr = [...COLS].reverse().map((c) => `<th>${HEAD[c]}</th>`).join("");
@@ -342,7 +355,7 @@ function render() {
     const C = leg("C", d, K, T), P = leg("P", d, K, T);
     if (C.row.symbol || P.row.symbol) any = true;
     const cls = (K === d.atm ? "atm " : "") + (K < d.spot ? "itm-c " : "itm-p ") + (state.recs.has(K) ? "rec" : "");
-    body += `<tr class="${cls}">${COLS.map((c) => cell(C, c, "c")).join("")}<td class="k">${state.recs.has(K) ? "★ " : ""}${K}</td>${[...COLS].reverse().map((c) => cell(P, c, "p")).join("")}</tr>`;
+    body += `<tr class="${cls}">${COLS.map((c) => cell(C, c, "c")).join("")}<td class="k" data-k="${K}" title="클릭하면 비교 행사가로 선택">${state.recs.has(K) ? "★ " : ""}${K}</td>${[...COLS].reverse().map((c) => cell(P, c, "p")).join("")}</tr>`;
   }
   if (!spotDone) body += spotRow;
   $("tbl").innerHTML = `<thead><tr><th colspan="${COLS.length}" style="text-align:center">콜 (CALL)</th><th>행사가</th><th colspan="${COLS.length}" style="text-align:center">풋 (PUT)</th></tr>
@@ -350,15 +363,357 @@ function render() {
   $("info").innerHTML = `<span><b>${d.name}</b> ${fx(d.spot)} <small>(${d.src})</small></span><span>만기 <b>${dayLabel(d.date)}</b></span>
     <span>잔여 <b>${fx(T * 365 * 24, 1)}h</b></span><span>OCC 루트 <b>${d.root}</b></span>
     ${any ? "" : '<span style="color:var(--r)">이 만기에 옵션 데이터 없음</span>'}`;
-  $("note").innerHTML = "필요금액(매수) = 매도호가 × 100 (롱 옵션은 프리미엄 전액, 추가 증거금 없음). ★ = 어드바이저 추천 행사가. 기울임(흐린 글씨) = Webull이 값을 주지 않아 Black-Scholes로 계산한 추정치. ITM%는 Webull 방식(로그정규 N(d2), 해당 옵션 IV, 0D는 1일=1/365년)으로 계산한 이론값. 거래대금 = 거래량 × 최근가 × 100.";
+  $("note").innerHTML = "필요금액(매수) = 매도호가 × 100. ★ = 어드바이저 추천 행사가. 행사가를 클릭하면 리플레이 비교 대상로 지정됩니다. 기울임 = Black-Scholes 추정치. ITM% = Webull 방식(N(d2), 0D=1/365년).";
 }
+
+// ---------- charts (LightweightCharts with graceful fallback)
+function chartOpts(el, height) {
+  return {
+    width: el.clientWidth || 800, height,
+    layout: { background: { type: "solid", color: "#0e1116" }, textColor: "#9aa4b2" },
+    grid: { vertLines: { color: "#1b2029" }, horzLines: { color: "#1b2029" } },
+    timeScale: { timeVisible: true, secondsVisible: false, borderColor: "#252a33" },
+    rightPriceScale: { borderColor: "#252a33" },
+    localization: { timeFormatter: (t) => fmtClock(t) },
+  };
+}
+
+async function loadLiveBars() {
+  if (state.folded || state.tab !== "live") return;
+  const name = state.symbol;
+  try {
+    const res = await api(`/api/bars?symbol=${encodeURIComponent(name)}&timespan=${state.tf}&count=200`);
+    if (name !== state.symbol) return;
+    state.bars = res.bars || [];
+    state.barSrc = res.source || "";
+    drawLiveChart();
+  } catch (e) {
+    $("barStat").textContent = "차트 데이터 대기 중: " + (e.message || e);
+  }
+}
+
+function drawLiveChart() {
+  const el = $("liveChart");
+  if (!state.bars.length) return;
+  const hi = Math.max(...state.bars.map((b) => b.high));
+  const lo = Math.min(...state.bars.map((b) => b.low));
+  const last = state.bars[state.bars.length - 1];
+  $("barStat").innerHTML = `출처 <b>${state.barSrc}</b> · 고점 <b class="pos">${fx(hi)}</b> · 저점 <b class="neg">${fx(lo)}</b> · 현재 <b>${fx(last.close)}</b>`;
+  if (!window.LightweightCharts) { el.textContent = "차트 라이브러리(CDN) 로드 실패"; return; }
+  if (!state.liveChart) {
+    state.liveChart = LightweightCharts.createChart(el, chartOpts(el, 260));
+    state.liveSeries = state.liveChart.addCandlestickSeries({
+      upColor: "#27c28a", downColor: "#ff4d6a", borderVisible: false, wickUpColor: "#27c28a", wickDownColor: "#ff4d6a",
+    });
+    new ResizeObserver(() => state.liveChart && state.liveChart.applyOptions({ width: el.clientWidth })).observe(el);
+  }
+  state.liveSeries.setData(state.bars);
+  state.liveSeries.setMarkers([
+    { time: state.bars.reduce((a, b) => (b.high > a.high ? b : a)).time, position: "aboveBar", color: "#27c28a", shape: "arrowDown", text: "고점 " + fx(hi) },
+    { time: state.bars.reduce((a, b) => (b.low < a.low ? b : a)).time, position: "belowBar", color: "#ff4d6a", shape: "arrowUp", text: "저점 " + fx(lo) },
+  ]);
+  state.liveChart.timeScale().fitContent();
+}
+
+function updateLiveBar(spot) {
+  if (!state.bars.length || !spot) return;
+  const step = SPAN_SEC[state.tf] || 60;
+  const bucket = Math.floor(Date.now() / 1000 / step) * step;
+  const last = state.bars[state.bars.length - 1];
+  const bar = last && last.time === bucket
+    ? { ...last, high: Math.max(last.high, spot), low: Math.min(last.low, spot), close: spot }
+    : { time: bucket, open: spot, high: spot, low: spot, close: spot, volume: 0 };
+  if (last && last.time === bucket) state.bars[state.bars.length - 1] = bar;
+  else state.bars.push(bar);
+  if (state.liveSeries && state.tab === "live" && !state.folded) state.liveSeries.update(bar);
+}
+
+// ---------- TradingView embed widget
+function tvSymbol() {
+  return state.symbol === "SPX" ? $("tvFeed").value : state.symbol;
+}
+function renderTV() {
+  $("tvFeedWrap").classList.toggle("hidden", state.symbol !== "SPX");
+  const sym = tvSymbol();
+  $("tvOpen").href = "https://www.tradingview.com/chart/?symbol=" + encodeURIComponent(sym);
+  if (state.folded || state.tab !== "tv" || state.tvKey === sym) return;
+  state.tvKey = sym;
+  const box = $("tvBox");
+  box.innerHTML = "";
+  const holder = document.createElement("div");
+  holder.className = "tradingview-widget-container";
+  holder.style.height = "360px";
+  const inner = document.createElement("div");
+  inner.className = "tradingview-widget-container__widget";
+  inner.style.height = "100%";
+  const s = document.createElement("script");
+  s.src = "https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js";
+  s.async = true;
+  s.text = JSON.stringify({
+    autosize: true, symbol: sym, interval: "1", timezone: "America/New_York",
+    theme: "dark", style: "1", locale: "kr", allow_symbol_change: true, support_host: "https://www.tradingview.com",
+  });
+  holder.appendChild(inner);
+  holder.appendChild(s);
+  box.appendChild(holder);
+}
+
+// ---------- Historical Replay & Peak Comparison
+async function loadReplayDates() {
+  try {
+    const res = await api("/api/history/dates?symbol=" + encodeURIComponent(state.symbol));
+    state.repDates = res.dates || [];
+    $("repDate").innerHTML = state.repDates.length
+      ? state.repDates.map((d) => `<option value="${d.ymd}">${d.ymd} (${d.count}건 · ${fx(d.min_spot)}~${fx(d.max_spot)})</option>`).join("")
+      : '<option value="">저장된 기록 없음</option>';
+    if (state.repDates.length) await loadReplayPoints();
+    else { state.repPoints = []; $("repLabel").textContent = "저장된 기록 없음 (실시간 실행 중 자동 저장됩니다)"; }
+  } catch (e) {
+    $("repLabel").textContent = "기록 조회 오류: " + (e.message || e);
+  }
+}
+
+async function loadReplayPoints() {
+  const ymd = $("repDate").value;
+  if (!ymd) return;
+  const res = await api(`/api/history?symbol=${encodeURIComponent(state.symbol)}&ymd=${encodeURIComponent(ymd)}`);
+  // Ensure strictly increasing integer second keys for LightweightCharts
+  const pts = [];
+  let prevT = 0;
+  for (const p of res.points || []) {
+    const t = Math.max(Math.round(p.ts), prevT + 1);
+    prevT = t;
+    pts.push({ ...p, t });
+  }
+  state.repPoints = pts;
+  $("repSlider").max = Math.max(pts.length - 1, 0);
+  $("repSlider").value = Math.max(pts.length - 1, 0);
+  drawReplayChart();
+}
+
+function minMaxIdx() {
+  const pts = state.repPoints;
+  if (!pts.length) return { minI: 0, maxI: 0 };
+  let minI = 0, maxI = 0;
+  for (let i = 1; i < pts.length; i++) {
+    if (pts[i].spot < pts[minI].spot) minI = i;
+    if (pts[i].spot > pts[maxI].spot) maxI = i;
+  }
+  return { minI, maxI };
+}
+
+function drawReplayChart() {
+  const el = $("repChart");
+  const pts = state.repPoints;
+  if (!pts.length || !window.LightweightCharts) return;
+  if (!state.repChart) {
+    state.repChart = LightweightCharts.createChart(el, chartOpts(el, 210));
+    state.repSeries = state.repChart.addAreaSeries({
+      lineColor: "#3b82f6", topColor: "rgba(59,130,246,0.35)", bottomColor: "rgba(59,130,246,0.02)", lineWidth: 2,
+    });
+    state.repChart.subscribeClick((param) => {
+      if (!param.time || !state.repPoints.length) return;
+      let best = 0, bestD = Infinity;
+      state.repPoints.forEach((p, i) => { const d = Math.abs(p.t - param.time); if (d < bestD) { bestD = d; best = i; } });
+      jumpReplay(best);
+    });
+    new ResizeObserver(() => state.repChart && state.repChart.applyOptions({ width: el.clientWidth })).observe(el);
+  }
+  state.repSeries.setData(pts.map((p) => ({ time: p.t, value: p.spot })));
+  updateReplayMarkers();
+  state.repChart.timeScale().fitContent();
+  const { minI, maxI } = minMaxIdx();
+  $("repLabel").textContent = `총 ${pts.length}건 · 저점 ${fx(pts[minI].spot)} (${fmtClock(pts[minI].ts)}) · 고점 ${fx(pts[maxI].spot)} (${fmtClock(pts[maxI].ts)})`;
+}
+
+function updateReplayMarkers() {
+  if (!state.repSeries || !state.repPoints.length) return;
+  const pts = state.repPoints;
+  const { minI, maxI } = minMaxIdx();
+  const m = [
+    { time: pts[minI].t, position: "belowBar", color: "#ff4d6a", shape: "arrowUp", text: "저점 " + fx(pts[minI].spot) },
+    { time: pts[maxI].t, position: "aboveBar", color: "#27c28a", shape: "arrowDown", text: "고점 " + fx(pts[maxI].spot) },
+  ];
+  if (state.cmpA) { const p = pts.find((x) => x.id === state.cmpA.id); if (p) m.push({ time: p.t, position: "belowBar", color: "#ffcf5a", shape: "circle", text: "A 진입" }); }
+  if (state.cmpB) { const p = pts.find((x) => x.id === state.cmpB.id); if (p) m.push({ time: p.t, position: "aboveBar", color: "#60a5fa", shape: "circle", text: "B 비교" }); }
+  m.sort((a, b) => a.time - b.time);
+  state.repSeries.setMarkers(m);
+}
+
+function frameToData(fr) {
+  const rows = {};
+  const kSet = new Set();
+  let root = cfgOf(fr.symbol, fr.spot).root;
+  for (const r of fr.rows) {
+    if (!r.symbol) continue;
+    rows[r.symbol] = r;
+    root = r.symbol.slice(0, -15);
+    kSet.add(parseInt(r.symbol.slice(-8), 10) / 1000);
+  }
+  const strikes = [...kSet].sort((a, b) => a - b);
+  const atm = strikes.length ? strikes.reduce((a, b) => (Math.abs(b - fr.spot) < Math.abs(a - fr.spot) ? b : a)) : Math.round(fr.spot);
+  return {
+    id: fr.id, ts: fr.ts, nowMs: nyNow(fr.ts * 1000),
+    name: fr.symbol, date: fr.expiry, root, spot: fr.spot,
+    src: `과거 기록 (${fmtClock(fr.ts)})`, strikes, rows, atm,
+  };
+}
+
+async function fetchFrame(idx) {
+  const p = state.repPoints[idx];
+  if (!p) return null;
+  const res = await api("/api/history/frame?id=" + p.id);
+  return frameToData(res.frame);
+}
+
+async function jumpReplay(idx) {
+  if (!state.repPoints.length) return;
+  idx = Math.max(0, Math.min(idx, state.repPoints.length - 1));
+  state.repIdx = idx;
+  $("repSlider").value = idx;
+  const d = await fetchFrame(idx);
+  if (!d) return;
+  state.replayFrame = d;
+  $("backLive").classList.remove("hidden");
+  $("repBanner").classList.remove("hidden");
+  $("repBannerTxt").textContent = `🕰️ 과거 리플레이 중: ${d.date} ${fmtClock(d.ts)} · 지수 ${fx(d.spot)} (실시간 아님)`;
+  $("status").textContent = "● 리플레이 " + fmtClock(d.ts);
+  $("status").className = "rep";
+  $("repLabel").textContent = `선택: ${fmtClock(d.ts)} · 지수 ${fx(d.spot)} (${idx + 1}/${state.repPoints.length})`;
+  populateCmpStrikes(d);
+  render();
+}
+
+function exitReplay() {
+  state.replayFrame = null;
+  $("backLive").classList.add("hidden");
+  $("repBanner").classList.add("hidden");
+  $("status").textContent = "● 실시간 " + new Date().toLocaleTimeString();
+  $("status").className = "ok";
+  render();
+}
+
+function populateCmpStrikes(d) {
+  if (!d || !d.strikes.length) return;
+  const prev = $("cmpStrike").value;
+  $("cmpStrike").innerHTML = d.strikes.map((k) => `<option value="${k}">${k}</option>`).join("");
+  if (prev && d.strikes.includes(+prev)) $("cmpStrike").value = prev;
+  else $("cmpStrike").value = String(d.atm);
+}
+
+function renderCompare() {
+  const A = state.cmpA, B = state.cmpB;
+  if (!A || !B) {
+    const aTxt = A ? `A 설정됨 (${fmtClock(A.ts)}, ${fx(A.spot)})` : "A 미설정";
+    const bTxt = B ? `B 설정됨 (${fmtClock(B.ts)}, ${fx(B.spot)})` : "B 미설정";
+    $("cmpOut").textContent = `${aTxt} / ${bTxt} — 둘 다 지정하거나 [⚡ 저점→고점 자동 비교]를 누르세요.`;
+    return;
+  }
+  const cp = $("cmpCp").value;
+  const K = parseFloat($("cmpStrike").value) || A.atm;
+  const TA = yearsTo(A.date, A.nowMs), TB = yearsTo(B.date, B.nowMs);
+  const LA = leg(cp, A, K, TA), LB = leg(cp, B, K, TB);
+  const entryPx = LA.row.ask ?? LA.mid, exitPx = LB.row.bid ?? LB.mid;
+  const pnl = entryPx && exitPx ? (exitPx - entryPx) * MULT : null;
+  const pnlPct = entryPx && exitPx ? (exitPx - entryPx) / entryPx : null;
+  const dSpot = B.spot - A.spot;
+  const dIv = LA.iv && LB.iv ? (LB.iv - LA.iv) * 100 : null;
+  const dDelta = LA.delta.v != null && LB.delta.v != null ? LB.delta.v - LA.delta.v : null;
+  const mins = (B.ts - A.ts) / 60;
+  const rowHtml = (label, fr, L, pxLabel, px) => `<tr>
+    <td><b>${label}</b></td><td>${fmtClock(fr.ts)}</td><td>${fx(fr.spot)}</td>
+    <td>${pxLabel} <b>${fx(px)}</b></td><td>${L.iv ? fx(L.iv * 100) + "%" : "–"}</td>
+    <td>${fx(L.delta.v, 3)}</td><td>${fx(L.gamma.v, 4)}</td><td>${fx(L.theta.v, 3)}</td><td>${fx(L.vega.v, 3)}</td></tr>`;
+  $("cmpOut").innerHTML = `<div><b>${A.name} ${K} ${cp === "C" ? "콜" : "풋"}</b> · 경과 ${fx(mins, 1)}분 · 지수 <b class="${pcls(dSpot)}">${dSpot >= 0 ? "+" : ""}${fx(dSpot)} pt</b>
+    · 손익 <b class="${pcls(pnl)}">${pnl != null ? (pnl >= 0 ? "+" : "") + money(pnl) + " (" + pct(pnlPct) + ")" : "–"}</b>
+    · IV 변화 <b>${dIv != null ? (dIv >= 0 ? "+" : "") + fx(dIv, 1) + "%p" : "–"}</b> · 델타 변화 <b>${dDelta != null ? (dDelta >= 0 ? "+" : "") + fx(dDelta, 3) : "–"}</b></div>
+    <table><thead><tr><th>시점</th><th>시각</th><th>지수</th><th>옵션가</th><th>IV</th><th>델타</th><th>감마</th><th>세타</th><th>베가</th></tr></thead><tbody>
+      ${rowHtml("A (진입)", A, LA, "매도", entryPx)}
+      ${rowHtml("B (비교)", B, LB, "매수", exitPx)}
+    </tbody></table>`;
+}
+
+// ---------- tabs & events
+function setTab(t) {
+  state.tab = t;
+  $("tabBtnLive").className = t === "live" ? "on" : "";
+  $("tabBtnTV").className = t === "tv" ? "on" : "";
+  $("tabBtnRep").className = t === "rep" ? "on" : "";
+  $("tabLive").classList.toggle("hidden", t !== "live");
+  $("tabTV").classList.toggle("hidden", t !== "tv");
+  $("tabRep").classList.toggle("hidden", t !== "rep");
+  if (t === "live") loadLiveBars();
+  if (t === "tv") renderTV();
+  if (t === "rep") loadReplayDates();
+}
+$("tabBtnLive").onclick = () => setTab("live");
+$("tabBtnTV").onclick = () => setTab("tv");
+$("tabBtnRep").onclick = () => setTab("rep");
+$("chartFold").onclick = () => {
+  state.folded = !state.folded;
+  $("chartBody").classList.toggle("hidden", state.folded);
+  $("chartFold").textContent = state.folded ? "펴기 ▼" : "접기 ▲";
+  if (!state.folded) setTab(state.tab);
+};
+$("tfBtns").onclick = (e) => {
+  const b = e.target.closest("button[data-tf]");
+  if (!b) return;
+  state.tf = b.dataset.tf;
+  $("tfBtns").querySelectorAll("button").forEach((x) => (x.className = x === b ? "on" : ""));
+  loadLiveBars();
+};
+$("tvFeed").onchange = () => { state.tvKey = ""; renderTV(); };
+
+$("repDate").onchange = loadReplayPoints;
+$("repRefresh").onclick = loadReplayDates;
+$("repSlider").oninput = () => jumpReplay(+$("repSlider").value);
+$("jumpLow").onclick = () => jumpReplay(minMaxIdx().minI);
+$("jumpHigh").onclick = () => jumpReplay(minMaxIdx().maxI);
+$("autoLowHigh").onclick = async () => {
+  if (!state.repPoints.length) return;
+  const { minI, maxI } = minMaxIdx();
+  const [aIdx, bIdx] = minI <= maxI ? [minI, maxI] : [maxI, minI];
+  state.cmpA = await fetchFrame(aIdx);
+  state.cmpB = await fetchFrame(bIdx);
+  if (state.cmpA && state.cmpB) {
+    $("cmpCp").value = state.cmpB.spot >= state.cmpA.spot ? "C" : "P";
+    populateCmpStrikes(state.cmpA);
+    $("cmpStrike").value = String(state.cmpA.atm);
+    updateReplayMarkers();
+    renderCompare();
+    await jumpReplay(bIdx);
+  }
+};
+$("backLive").onclick = exitReplay;
+$("repBannerExit").onclick = exitReplay;
+$("setA").onclick = async () => {
+  if (state.repIdx < 0) return;
+  state.cmpA = await fetchFrame(state.repIdx);
+  if (state.cmpA) populateCmpStrikes(state.cmpA);
+  updateReplayMarkers();
+  renderCompare();
+};
+$("setB").onclick = async () => {
+  if (state.repIdx < 0) return;
+  state.cmpB = await fetchFrame(state.repIdx);
+  updateReplayMarkers();
+  renderCompare();
+};
+["cmpCp", "cmpStrike"].forEach((id) => ($(id).onchange = renderCompare));
+$("tbl").onclick = (e) => {
+  const td = e.target.closest("td.k[data-k]");
+  if (!td) return;
+  const k = td.dataset.k;
+  if ([...$("cmpStrike").options].some((o) => o.value === k)) { $("cmpStrike").value = k; renderCompare(); }
+};
 
 // ---------- chatbot
 function fmtTime(ms) { return new Date(ms).toLocaleTimeString("en-GB"); }
 function buildContext() {
-  const d = state.data;
+  const d = activeData();
   if (!d) return "데이터 없음";
-  const T = yearsTo(d.date);
+  const nowMs = d.nowMs || nyNow();
+  const T = yearsTo(d.date, nowMs);
   const K = d.strikes.reduce((a, b) => (Math.abs(b - d.spot) < Math.abs(a - d.spot) ? b : a));
   const L = (cp) => { const x = leg(cp, d, K, T); return `${cp === "C" ? "CALL" : "PUT"} ${K}: bid ${fx(x.row.bid)} ask ${fx(x.row.ask)} IV ${x.iv ? fx(x.iv * 100) + "%" : "-"} Δ${fx(x.delta.v, 3)} Γ${fx(x.gamma.v, 4)} Θ${fx(x.theta.v, 3)} Vega${fx(x.vega.v, 3)} vol ${volf(x.row.volume)}`; };
   const h = state.hist, step = Math.max(1, Math.floor(h.length / 15));
@@ -366,7 +721,7 @@ function buildContext() {
     .map((p) => `${fmtTime(p.t)} spot ${fx(p.spot)} ATM콜 ${fx(p.call)} ATM풋 ${fx(p.put)} 스트래들 ${fx(p.call + p.put)} IV ${p.iv ? fx(p.iv * 100) + "%" : "-"}`);
   const a = state.recList.map((x) => `${x.K}(ask ${fx(x.ask)}, 목표시 ${pct(x.rT)}, 무변동 ${pct(x.rF)}, 손익비 ${fx(x.ratio, 1)})`).join("; ");
   return [
-    `종목 ${d.name}, 현물 ${fx(d.spot)} (${d.src}), 만기 ${d.date}, 잔여 ${fx(T * 365 * 24, 2)}시간, 뉴욕시각 ${new Date(nyNow()).toISOString().slice(11, 19)}`,
+    `종목 ${d.name}, 현물 ${fx(d.spot)} (${d.src}), 만기 ${d.date}, 잔여 ${fx(T * 365 * 24, 2)}시간, 뉴욕시각 ${new Date(nowMs).toISOString().slice(11, 19)}`,
     `ATM 현황: ${L("C")} | ${L("P")}`,
     `ATM 지수/프리미엄 흐름(오래된→최신, 최근 ${h.length}틱): ` + (samples.join(" / ") || "아직 없음"),
     `어드바이저 설정: ${state.adv.dir === "up" ? "상방(콜)" : "하방(풋)"}, 보유 ${$("advHold").value}분, 예상지수 ${$("advTarget").value || "기본"}, 목표수익률 ${$("advWant").value}%`,
@@ -405,15 +760,18 @@ $("chatForm").onsubmit = (e) => { e.preventDefault(); const v = $("chatIn").valu
 $("chatIn").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("chatForm").requestSubmit(); } };
 document.querySelectorAll("#chips button").forEach((b) => (b.onclick = () => sendChat(b.textContent)));
 
-// ---------- events
+// ---------- core events
 function setSymbol(s) {
   s = s.trim().toUpperCase().replace(/[^A-Z.]/g, "");
   if (!s) return;
-  state.symbol = s; state.data = null; state.expiry = null; state.hist = [];
+  state.symbol = s; state.data = null; state.expiry = null; state.hist = []; state.bars = [];
+  state.replayFrame = null; state.cmpA = null; state.cmpB = null; state.tvKey = "";
+  $("backLive").classList.add("hidden"); $("repBanner").classList.add("hidden");
   localStorage.setItem("symbol", s);
   $("symbol").value = s; $("advTarget").value = "";
   $("tbl").innerHTML = ""; $("info").textContent = "만기 탐색 중…";
   probeExpiries();
+  setTab(state.tab);
 }
 $("go").onclick = () => setSymbol($("symbol").value);
 $("symbol").onkeydown = (e) => { if (e.key === "Enter") setSymbol($("symbol").value); };
@@ -439,4 +797,6 @@ function schedule() {
 $("symbol").value = state.symbol;
 document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
 probeExpiries();
+loadLiveBars();
+renderTV();
 schedule();

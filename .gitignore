@@ -1,3 +1,5 @@
 .env
 __pycache__/
 conf/
+*.db
+*.db-journal
