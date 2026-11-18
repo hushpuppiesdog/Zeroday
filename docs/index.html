@@ -83,6 +83,7 @@
   <label>갱신(초) <input id="interval" type="number" value="2" min="1" max="30" style="width:46px"></label>
   <label>프록시 <input id="proxy" value="http://127.0.0.1:8791" style="width:170px"></label>
   <button id="toggle">⏸</button>
+  <button id="btnQuickCollect" title="현재 시점의 지수 및 옵션 체인을 오늘 아카이브에 즉시 저장">📥 오늘 수집</button>
   <button id="exportChainCsv" title="현재 화면의 옵션 체인·그릭스를 엑셀용 CSV로 저장">📥 체인 CSV</button>
   <span id="recBadge"></span>
   <span id="status">연결 중…</span>
@@ -129,6 +130,8 @@
       <div class="row">
         <label>날짜 <select id="repDate"></select></label>
         <button id="repRefresh">새로고침</button>
+        <button id="btnCollectToday" class="on" title="오늘 장 데이터를 즉시 수집하여 아카이브에 추가">📥 오늘 데이터 즉시 수집</button>
+        <button id="btnSyncPull" title="깃허브 Actions가 새벽에 모아둔 최신 데이터를 내 컴퓨터로 동기화">🔄 깃허브 최신 동기화</button>
         <button id="jumpLow">▼ 저점으로</button>
         <button id="jumpHigh">▲ 고점으로</button>
         <button id="autoLowHigh" class="on">⚡ 저점→고점 자동 비교</button>

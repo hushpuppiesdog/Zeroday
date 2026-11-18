@@ -555,6 +555,34 @@ $("openDataDir").onclick = async () => {
   try { $("repLabel").textContent = "폴더 열림: " + (await api("/api/open-data-dir", { method: "POST", body: "{}" })).dir; }
   catch (e) { window.open("https://github.com/hushpuppiesdog/Zeroday/tree/main/docs/data", "_blank"); }
 };
+async function doCollectToday() {
+  const btn = $("btnCollectToday"), qBtn = $("btnQuickCollect");
+  if (btn) btn.disabled = true; if (qBtn) qBtn.disabled = true;
+  $("repLabel").textContent = "오늘 장 데이터 수집 및 docs/data/ 아카이브 저장 중…";
+  try {
+    const r = await api("/api/archive/collect", { method: "POST", body: JSON.stringify({ symbol: state.symbol }) });
+    $("repLabel").textContent = `✅ 오늘 데이터(${r.ymd}) 수집 완료! (${r.symbols.join(", ")})`;
+    await loadReplayDates();
+  } catch (e) {
+    $("repLabel").textContent = "⚠️ 수집 오류: " + (e.message || e);
+  }
+  if (btn) btn.disabled = false; if (qBtn) qBtn.disabled = false;
+}
+if ($("btnCollectToday")) $("btnCollectToday").onclick = doCollectToday;
+if ($("btnQuickCollect")) $("btnQuickCollect").onclick = doCollectToday;
+
+if ($("btnSyncPull")) $("btnSyncPull").onclick = async () => {
+  $("btnSyncPull").disabled = true;
+  $("repLabel").textContent = "깃허브(GitHub Actions) 최신 데이터 동기화(pull) 중…";
+  try {
+    const r = await api("/api/archive/pull", { method: "POST", body: "{}" });
+    $("repLabel").textContent = r.ok ? "✅ 깃허브 최신 데이터 동기화 완료!" : "⚠️ 동기화: " + r.output;
+    await loadReplayDates();
+  } catch (e) {
+    $("repLabel").textContent = "⚠️ 동기화 실패 (오프라인 모드일 경우 직접 패치 가능)";
+  }
+  $("btnSyncPull").disabled = false;
+};
 $("syncGithub").onclick = async () => {
   $("syncGithub").disabled = true; $("repLabel").textContent = "GitHub docs/data/ 로 내보내고 푸시 중…";
   try {
@@ -661,4 +689,4 @@ function schedule() { clearInterval(state.timer); if (!state.paused) state.timer
 
 $("symbol").value = state.symbol;
 document.addEventListener("visibilitychange", () => !document.hidden && tick());
-probeExpiries(); loadLiveBars(); renderTV(); schedule();
+probeExpiries(); loadLiveBars(); renderTV(); loadReplayDates(); schedule();

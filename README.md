@@ -11,6 +11,12 @@ API 키와 녹화 DB(`server/history.db`)는 내 PC에만 있고 GitHub에는 �
 ## 가장 쉬운 실행 방법 (더블클릭 1번)
 - **가짜 데이터로 테스트:** [`START_MOCK.bat`](START_MOCK.bat) 더블클릭 → 브라우저 자동 실행 (`http://127.0.0.1:8791/`)
 - **실제 Webull 실시간 연결:** [`START_WEBULL.bat`](START_WEBULL.bat) 더블클릭 → 처음 1번만 `server/.env` 메모장에 API 키 입력 & 저장 → 자동 실행
+- **오늘 데이터 1클릭 수집:** [`FETCH_TODAY.bat`](FETCH_TODAY.bat) 더블클릭 → 오늘 장 전체 데이터를 즉시 수집하여 `docs/data/`에 저장
+
+## 🤖 컴퓨터를 꺼둬도 되는 자동 수집 (GitHub Actions)
+- **100% 무료 클라우드 자동화:** `.github/workflows/daily_collect.yml` 내장.
+- **동작 방식:** 내 PC가 꺼져 있어도 GitHub 클라우드 서버가 **매일 평일 미국 장 마감 직후 (한국 시간 아침 06:15)**에 깨어나서 당일 옵션 체인·그릭스를 수집해 `docs/data/`에 자동 커밋 & 푸시합니다.
+- **불러오기:** 낮에 PC를 켜면 대시보드에서 자동으로 최신 날짜를 감지하며, `[🔄 깃허브 최신 동기화]` 버튼으로 내 컴퓨터 로컬 폴더에도 즉시 갱신할 수 있습니다.
 
 ## 수동 실행
 1. `pip install webull-openapi-python-sdk`

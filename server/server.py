@@ -521,6 +521,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, export_archive(STORE))
             elif u.path == "/api/history/sync":
                 self._send(200, git_sync_archive(STORE))
+            elif u.path == "/api/archive/collect":
+                from collector import run_collection
+                res = run_collection(symbols=[body.get("symbol", "SPX"), "SPY"], ymd=body.get("ymd"))
+                self._send(200, res)
+            elif u.path == "/api/archive/pull":
+                proc = subprocess.run(["git", "-C", REPO_ROOT, "pull", "origin", "main"], capture_output=True, text=True)
+                self._send(200, {"ok": proc.returncode == 0, "output": proc.stdout or proc.stderr})
             elif u.path == "/api/open-data-dir":
                 open_folder(DATA_DIR)
                 self._send(200, {"dir": DATA_DIR})
