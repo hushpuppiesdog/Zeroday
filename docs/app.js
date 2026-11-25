@@ -260,7 +260,10 @@ const volf = (v) => (v == null ? "–" : v.toLocaleString("en-US"));
 const pct = (v) => (v == null || !isFinite(v) ? "–" : (v >= 0 ? "+" : "") + (v * 100).toFixed(0) + "%");
 const pcls = (v) => (v == null ? "" : v >= 0 ? "pos" : "neg");
 
-const COLS = ["itmp", "otmp", "margin", "turn", "vol", "vega", "theta", "gamma", "delta", "iv", "mid", "ask", "bid"];
+const ALL_COLS = ["itmp", "otmp", "margin", "turn", "vol", "vega", "theta", "gamma", "delta", "iv", "mid", "ask", "bid"];
+const FIGMA_COLS_CALL = ["vol", "delta", "iv", "bid", "ask"];
+const FIGMA_COLS_PUT = ["bid", "ask", "iv", "delta", "vol"];
+let COLS = FIGMA_COLS_CALL;
 const HEAD = { itmp: "ITM %", otmp: "OTM %", margin: "필요금액(매수)", turn: "거래대금", vol: "거래량", vega: "베가", theta: "세타", gamma: "감마", delta: "델타", iv: "IV", mid: "중간가", ask: "매도호가", bid: "매수호가" };
 const HEAD_TOOLTIPS = {
   delta: "【델타 (Delta)】 기초자산 $1 변동 시 옵션 가격 변동액 (0 ~ 1)\n" +
@@ -305,24 +308,26 @@ function leg(cp, d, K, T) {
 }
 const HIDE_MOBILE_COLS = new Set(["otmp", "turn", "vol", "vega", "mid"]);
 
-function cell(L, col, side) {
+function cell(L, col, side, isItm) {
   const tip = escHtml(HEAD_TOOLTIPS[col] || "");
   const hide = HIDE_MOBILE_COLS.has(col) ? "hide-mobile" : "";
-  const t = (cls, txt) => `<td class="${side} ${cls} ${hide}" title="${tip}">${txt}</td>`;
+  const itmCls = isItm ? "itm " : "";
+  const t = (cls, txt) => `<td class="${side} ${itmCls}${cls} ${hide}" title="${tip}">${txt}</td>`;
+  const isPut = side === "p";
   switch (col) {
     case "itmp": return t("est", L.itm != null ? fx(L.itm * 100) + "%" : "–");
     case "otmp": return t("est", L.itm != null ? fx((1 - L.itm) * 100) + "%" : "–");
     case "margin": return t("margin", money(L.margin));
-    case "turn": return t("", money(L.turn));
-    case "vol": return t("", volf(L.row.volume));
+    case "turn": return t("muted-num", money(L.turn));
+    case "vol": return t("muted-num", volf(L.row.volume));
     case "vega": return t(L.vega.est ? "est" : "", fx(L.vega.v, 4));
     case "theta": return t(L.theta.est ? "est" : "", fx(L.theta.v, 4));
     case "gamma": return t(L.gamma.est ? "est" : "", fx(L.gamma.v, 4));
     case "delta": return t(L.delta.est ? "est" : "", fx(L.delta.v, 4));
     case "iv": return t(L.ivEst ? "est" : "", L.iv ? fx(L.iv * 100) + "%" : "–");
     case "mid": return t("", fx(L.mid));
-    case "ask": return t("ask", fx(L.row.ask));
-    case "bid": return t("bid", fx(L.row.bid));
+    case "ask": return t(isPut ? "ask put-text" : "ask", fx(L.row.ask));
+    case "bid": return t(isPut ? "bid put-text" : "bid", fx(L.row.bid));
   }
 }
 
@@ -364,19 +369,49 @@ function renderAdvisor(d, T, legMap) {
   const rows = a.best;
   state.recs = new Set(rows.map((x) => x.K));
   const holdTxt = a.holdSel >= 9999 ? `장 마감까지(${fx(T * 365 * 24 * 60, 0)}분)` : `${a.hold}분`;
+  state.recList = rows;
+
+  if ($("advSpotDisplay")) $("advSpotDisplay").value = fx(d.spot);
+  if ($("advSubhead")) $("advSubhead").textContent = `현재 $${fx(d.spot)} → 목표 $${fx(a.target)} (${holdTxt})`;
+
+  const candidateList = $("advCandidates");
+  if (candidateList) {
+    if (!rows.length) {
+      candidateList.innerHTML = `<div style="padding:16px; color:var(--muted); text-align:center;">조건을 만족하는 행사가를 탐색 중입니다…</div>`;
+    } else {
+      const maxRatio = Math.max(...rows.map((r) => r.ratio), 1);
+      const cpLabel = a.cp === "C" ? "C" : "P";
+      candidateList.innerHTML = rows.map((x, idx) => {
+        const scorePct = Math.min(100, Math.max(30, Math.round((x.ratio / maxRatio) * 95)));
+        const roiPct = (x.rT * 100).toFixed(1);
+        const roiSign = x.rT >= 0 ? "+" : "";
+        const roiCls = x.rT >= 0 ? "roi" : "roi neg";
+        return `<button class="candidate" type="button" data-k="${x.K}" title="클릭 시 옵션 체인의 ${x.K} 행사가로 즉시 이동합니다">
+          <span class="rank">${idx + 1}</span>
+          <strong>${x.K.toLocaleString()} ${cpLabel}</strong>
+          <span><small>매도호가</small>$${fx(x.ask)}</span>
+          <span class="${roiCls}"><small>예상수익률</small>${roiSign}${roiPct}%</span>
+          <span class="delta"><small>델타</small>${fx(x.delta, 2)}</span>
+          <i class="score-bar" style="width: ${scorePct}%;"></i>
+        </button>`;
+      }).join("");
+    }
+  }
+
   const head = `${a.dir === "up" ? "상방 · 콜(CALL)" : "하방 · 풋(PUT)"} 매수 | 보유 ${holdTxt} | 현재가 ${fx(d.spot)} → <b>예상 ${fx(a.target)}</b> 도달 시`;
   const hl = rows.length
     ? `💡 <b>손익비 최적 추천 행사가: ${Math.min(...rows.map((x) => x.K))} ~ ${Math.max(...rows.map((x) => x.K))}</b> (손익비 및 기대수익 상위 Top 5)`
     : `행사가 탐색 중…`;
-  state.recList = rows;
-  $("advOut").innerHTML = `<div>${head}</div><div class="hl">${hl}</div>
-    <table><thead><tr><th>행사가</th><th>매도호가</th><th>필요금액</th><th>델타</th><th>세타</th><th>감마</th><th>ITM%</th><th>OTM%</th><th>목표 도달 시</th><th>지수 변동 없을 때</th><th>반대로 절반 갈 때</th><th>손익비</th><th>스프레드</th></tr></thead><tbody>${
-    rows.map((x) => `<tr><td><b>${x.K}</b></td><td>${fx(x.ask)}</td><td>${money(x.cost)}</td>
-      <td>${fx(x.delta, 3)}</td><td>${fx(x.theta, 3)}</td><td>${fx(x.gamma, 4)}</td>
-      <td>${x.itm != null ? fx(x.itm * 100, 1) + "%" : "–"}</td><td>${x.itm != null ? fx((1 - x.itm) * 100, 1) + "%" : "–"}</td>
-      <td class="${pcls(x.rT)}">${pct(x.rT)}</td><td class="${pcls(x.rF)}">${pct(x.rF)}</td><td class="${pcls(x.rA)}">${pct(x.rA)}</td>
-      <td>${fx(x.ratio, 1)}</td><td>${x.spreadPct != null ? (x.spreadPct * 100).toFixed(1) + "%" : "–"}</td></tr>`).join("")}</tbody></table>
-    <div class="small">가정: 현재 IV 유지, 보유시간만큼 세타 경과 후 Black-Scholes 재평가, 청산은 매수호가 근처(반스프레드 차감). 투자 권유 아님.</div>`;
+  if ($("advOut")) {
+    $("advOut").innerHTML = `<div>${head}</div><div class="hl">${hl}</div>
+      <table><thead><tr><th>행사가</th><th>매도호가</th><th>필요금액</th><th>델타</th><th>세타</th><th>감마</th><th>ITM%</th><th>OTM%</th><th>목표 도달 시</th><th>지수 변동 없을 때</th><th>반대로 절반 갈 때</th><th>손익비</th><th>스프레드</th></tr></thead><tbody>${
+      rows.map((x) => `<tr><td><b>${x.K}</b></td><td>${fx(x.ask)}</td><td>${money(x.cost)}</td>
+        <td>${fx(x.delta, 3)}</td><td>${fx(x.theta, 3)}</td><td>${fx(x.gamma, 4)}</td>
+        <td>${x.itm != null ? fx(x.itm * 100, 1) + "%" : "–"}</td><td>${x.itm != null ? fx((1 - x.itm) * 100, 1) + "%" : "–"}</td>
+        <td class="${pcls(x.rT)}">${pct(x.rT)}</td><td class="${pcls(x.rF)}">${pct(x.rF)}</td><td class="${pcls(x.rA)}">${pct(x.rA)}</td>
+        <td>${fx(x.ratio, 1)}</td><td>${x.spreadPct != null ? (x.spreadPct * 100).toFixed(1) + "%" : "–"}</td></tr>`).join("")}</tbody></table>
+      <div class="small">가정: 현재 IV 유지, 보유시간만큼 세타 경과 후 Black-Scholes 재평가, 청산은 매수호가 근처(반스프레드 차감). 투자 권유 아님.</div>`;
+  }
 }
 
 const activeData = () => state.replayFrame || state.data;
@@ -389,26 +424,40 @@ function render() {
   for (const K of d.strikes) legMap[K] = { C: leg("C", d, K, T), P: leg("P", d, K, T) };
   renderAdvisor(d, T, legMap);
 
+  // Update Hero & Header Quote
+  if ($("quoteSpot")) $("quoteSpot").textContent = fx(d.spot);
+  if ($("heroPrice")) $("heroPrice").textContent = "$" + fx(d.spot);
+  if ($("quoteTitle")) $("quoteTitle").textContent = `${d.name} 지수`;
+  if ($("chartTitle")) $("chartTitle").textContent = `${d.name} 차트`;
+  if ($("chainEyebrow")) $("chainEyebrow").textContent = `만기 0DTE · ${dayLabel(d.date)}`;
+  if ($("chainUpdated")) $("chainUpdated").textContent = new Date().toLocaleTimeString("en-GB") + " 갱신";
+
+  const isFigmaCols = (state.columnMode || "figma") === "figma";
+  if ($("colModeTxt")) $("colModeTxt").textContent = isFigmaCols ? "컬럼: 핵심 11개" : "컬럼: 전체 그릭스";
+
+  const callCols = isFigmaCols ? FIGMA_COLS_CALL : ALL_COLS;
+  const putCols = isFigmaCols ? FIGMA_COLS_PUT : [...ALL_COLS].reverse();
+
   const mode = state.viewMode || "all";
-  $("tbl").className = mode === "all" ? "" : "mode-single";
+  $("tbl").className = (mode === "all" ? "" : "mode-single") + (isFigmaCols ? "" : " mode-all-cols");
   const btnAll = $("btnViewAll"), btnCall = $("btnViewCall"), btnPut = $("btnViewPut");
-  if (btnAll) btnAll.className = mode === "all" ? "on" : "";
-  if (btnCall) btnCall.className = mode === "call" ? "on" : "";
-  if (btnPut) btnPut.className = mode === "put" ? "on" : "";
+  if (btnAll) btnAll.className = mode === "all" ? "active" : "";
+  if (btnCall) btnCall.className = mode === "call" ? "active" : "";
+  if (btnPut) btnPut.className = mode === "put" ? "active" : "";
 
   const thOf = (c) => `<th class="${HIDE_MOBILE_COLS.has(c) ? 'hide-mobile' : ''}" title="${escHtml(HEAD_TOOLTIPS[c] || HEAD[c])}" style="cursor:help">${HEAD[c]}</th>`;
-  const callHdr = COLS.map(thOf).join(""), putHdr = [...COLS].reverse().map(thOf).join("");
+  const callHdr = callCols.map(thOf).join(""), putHdr = putCols.map(thOf).join("");
 
   let theadHtml = "", spotColspan = 1;
   if (mode === "all") {
-    spotColspan = COLS.length * 2 + 1;
-    theadHtml = `<tr><th colspan="${COLS.length}" style="text-align:center">콜 (CALL)</th><th>행사가</th><th colspan="${COLS.length}" style="text-align:center">풋 (PUT)</th></tr><tr>${callHdr}<th>행사가</th>${putHdr}</tr>`;
+    spotColspan = callCols.length + putCols.length + 1;
+    theadHtml = `<tr class="group-head"><th colspan="${callCols.length}">CALL</th><th class="strike-col">행사가</th><th colspan="${putCols.length}">PUT</th></tr><tr>${callHdr}<th class="strike-col">STRIKE</th>${putHdr}</tr>`;
   } else if (mode === "call") {
-    spotColspan = COLS.length + 1;
-    theadHtml = `<tr><th>행사가</th><th colspan="${COLS.length}" style="text-align:center">콜 (CALL) 전용 뷰</th></tr><tr><th>행사가</th>${callHdr}</tr>`;
+    spotColspan = callCols.length + 1;
+    theadHtml = `<tr class="group-head"><th class="strike-col">행사가</th><th colspan="${callCols.length}">콜 (CALL) 전용 뷰</th></tr><tr><th class="strike-col">STRIKE</th>${callHdr}</tr>`;
   } else {
-    spotColspan = COLS.length + 1;
-    theadHtml = `<tr><th>행사가</th><th colspan="${COLS.length}" style="text-align:center">풋 (PUT) 전용 뷰</th></tr><tr><th>행사가</th>${putHdr}</tr>`;
+    spotColspan = putCols.length + 1;
+    theadHtml = `<tr class="group-head"><th class="strike-col">행사가</th><th colspan="${putCols.length}">풋 (PUT) 전용 뷰</th></tr><tr><th class="strike-col">STRIKE</th>${putHdr}</tr>`;
   }
 
   const spotRow = `<tr class="spot"><td colspan="${spotColspan}">${d.name}: ${fx(d.spot)} · ${d.src}</td></tr>`;
@@ -417,21 +466,22 @@ function render() {
     if (!spotDone && K > d.spot) { body += spotRow; spotDone = true; }
     const { C, P } = legMap[K];
     if (C.row.symbol || P.row.symbol) any = true;
-    const cls = (K === d.atm ? "atm " : "") + (K < d.spot ? "itm-c " : "itm-p ") + (state.recs.has(K) ? "rec" : "");
-    const strikeTd = `<td class="k" data-k="${K}" title="클릭하면 비교 행사가로 선택">${state.recs.has(K) ? "★ " : ""}${K}</td>`;
+    const isAtm = K === d.atm;
+    const cls = (isAtm ? "atm " : "") + (K < d.spot ? "itm-c " : "itm-p ") + (state.recs.has(K) ? "rec" : "");
+    const strikeTd = `<td class="strike-col" data-k="${K}" title="클릭하면 리플레이 비교 행사가로 선택"><strong>${K}</strong>${isAtm ? ' <small>ATM</small>' : ''}</td>`;
 
     if (mode === "all") {
-      body += `<tr class="${cls}">${COLS.map((c) => cell(C, c, "c")).join("")}${strikeTd}${[...COLS].reverse().map((c) => cell(P, c, "p")).join("")}</tr>`;
+      body += `<tr class="${cls}">${callCols.map((c) => cell(C, c, "c", K < d.spot)).join("")}${strikeTd}${putCols.map((c) => cell(P, c, "p", K > d.spot)).join("")}</tr>`;
     } else if (mode === "call") {
-      body += `<tr class="${cls}">${strikeTd}${COLS.map((c) => cell(C, c, "c")).join("")}</tr>`;
+      body += `<tr class="${cls}">${strikeTd}${callCols.map((c) => cell(C, c, "c", K < d.spot)).join("")}</tr>`;
     } else {
-      body += `<tr class="${cls}">${strikeTd}${[...COLS].reverse().map((c) => cell(P, c, "p")).join("")}</tr>`;
+      body += `<tr class="${cls}">${strikeTd}${putCols.map((c) => cell(P, c, "p", K > d.spot)).join("")}</tr>`;
     }
   }
   if (!spotDone) body += spotRow;
   $("tbl").innerHTML = `<thead>${theadHtml}</thead><tbody>${body}</tbody>`;
-  $("info").innerHTML = `<span><b>${d.name}</b> ${fx(d.spot)} <small>(${d.src})</small></span><span>만기 <b>${dayLabel(d.date)}</b></span><span>잔여 <b>${fx(T * 365 * 24, 1)}h</b></span><span>OCC 루트 <b>${d.root}</b></span>${any ? "" : '<span style="color:var(--r)">이 만기에 옵션 데이터 없음</span>'}`;
-  $("note").innerHTML = "필요금액(매수) = 매도호가 × 100. ★ = 어드바이저 추천 행사가. 행사가를 클릭하면 리플레이 비교 대상으로 지정됩니다. 모바일에서는 [콜/풋] 단일 뷰로 가로 스크롤 없이 편하게 보실 수 있습니다.";
+  $("info").innerHTML = `<span><b>${d.name}</b> ${fx(d.spot)} <small>(${d.src})</small></span><span>만기 <b>${dayLabel(d.date)}</b></span><span>잔여 <b>${fx(T * 365 * 24, 1)}h</b></span><span>OCC 루트 <b>${d.root}</b></span>${any ? "" : '<span style="color:var(--red)">이 만기에 옵션 데이터 없음</span>'}`;
+  $("note").innerHTML = "필요금액(매수) = 매도호가 × 100. ★ = 어드바이저 추천 행사가. 행사가를 클릭하면 리플레이 비교 대상으로 지정됩니다. [컬럼 편집]을 통해 핵심 11개 ↔ 전체 그릭스를 자유롭게 전환할 수 있습니다.";
 }
 
 // ---------- Charts
@@ -458,20 +508,41 @@ function drawLiveChart() {
   const el = $("liveChart");
   if (!state.bars.length) return;
   const hi = Math.max(...state.bars.map((b) => b.high)), lo = Math.min(...state.bars.map((b) => b.low)), last = state.bars[state.bars.length - 1];
+  const first = state.bars[0];
+  const open = first ? first.open : last.close;
+  const range = hi - lo;
+  const chg = last.close - open;
+  const chgPct = (chg / open) * 100;
+  const chgStr = `${chg >= 0 ? "+" : ""}${fx(chg)} (${chg >= 0 ? "+" : ""}${chgPct.toFixed(2)}%)`;
+
+  if ($("statOpen")) $("statOpen").textContent = fx(open);
+  if ($("statHigh")) $("statHigh").textContent = fx(hi);
+  if ($("statLow")) $("statLow").textContent = fx(lo);
+  if ($("statRange")) $("statRange").textContent = fx(range);
+  if ($("quoteChange")) {
+    $("quoteChange").textContent = chgStr;
+    $("quoteChange").className = chg >= 0 ? "pos" : "neg";
+  }
+  if ($("heroChange")) {
+    $("heroChange").textContent = chgStr;
+    $("heroChange").className = chg >= 0 ? "pos" : "neg";
+  }
+
   $("barStat").innerHTML = `출처 <b>${state.barSrc}</b> · 고점 <b class="pos">${fx(hi)}</b> · 저점 <b class="neg">${fx(lo)}</b> · 현재 <b>${fx(last.close)}</b>`;
   if (!window.LightweightCharts) { el.textContent = "차트 라이브러리(CDN) 로드 실패"; return; }
   if (!state.liveChart) {
     state.liveChart = LightweightCharts.createChart(el, chartOpts(el, 260));
-    state.liveSeries = state.liveChart.addCandlestickSeries({ upColor: "#27c28a", downColor: "#ff4d6a", borderVisible: false, wickUpColor: "#27c28a", wickDownColor: "#ff4d6a" });
+    state.liveSeries = state.liveChart.addCandlestickSeries({ upColor: "#22d39a", downColor: "#ff6b72", borderVisible: false, wickUpColor: "#22d39a", wickDownColor: "#ff6b72" });
     new ResizeObserver(() => state.liveChart?.applyOptions({ width: el.clientWidth })).observe(el);
   }
   state.liveSeries.setData(state.bars);
   state.liveSeries.setMarkers([
-    { time: state.bars.reduce((a, b) => (b.high > a.high ? b : a)).time, position: "aboveBar", color: "#27c28a", shape: "arrowDown", text: "고점 " + fx(hi) },
-    { time: state.bars.reduce((a, b) => (b.low < a.low ? b : a)).time, position: "belowBar", color: "#ff4d6a", shape: "arrowUp", text: "저점 " + fx(lo) },
+    { time: state.bars.reduce((a, b) => (b.high > a.high ? b : a)).time, position: "aboveBar", color: "#22d39a", shape: "arrowDown", text: "고점 " + fx(hi) },
+    { time: state.bars.reduce((a, b) => (b.low < a.low ? b : a)).time, position: "belowBar", color: "#ff6b72", shape: "arrowUp", text: "저점 " + fx(lo) },
   ]);
   state.liveChart.timeScale().fitContent();
 }
+
 function updateLiveBar(spot) {
   if (!state.bars.length || !spot) return;
   const step = SPAN_SEC[state.tf] || 60, bucket = Math.floor(Date.now() / 1000 / step) * step, last = state.bars[state.bars.length - 1];
@@ -716,8 +787,14 @@ $("syncGithub").onclick = async () => {
 // ---------- Tabs & Events
 function setTab(t) {
   state.tab = t;
-  [["tabBtnLive", "live"], ["tabBtnTV", "tv"], ["tabBtnRep", "rep"]].forEach(([id, k]) => ($(id).className = t === k ? "on" : ""));
-  [["tabLive", "live"], ["tabTV", "tv"], ["tabRep", "rep"]].forEach(([id, k]) => $(id).classList.toggle("hidden", t !== k));
+  [["tabBtnLive", "live"], ["tabBtnTV", "tv"], ["tabBtnRep", "rep"]].forEach(([id, k]) => {
+    const el = $(id);
+    if (el) el.className = t === k ? "active" : "";
+  });
+  [["tabLive", "live"], ["tabTV", "tv"], ["tabRep", "rep"]].forEach(([id, k]) => {
+    const el = $(id);
+    if (el) el.classList.toggle("hidden", t !== k);
+  });
   if (t === "live") loadLiveBars(); if (t === "tv") renderTV(); if (t === "rep") loadReplayDates();
 }
 $("tabBtnLive").onclick = () => setTab("live"); $("tabBtnTV").onclick = () => setTab("tv"); $("tabBtnRep").onclick = () => setTab("rep");
@@ -728,7 +805,7 @@ $("chartFold").onclick = () => {
 };
 $("tfBtns").onclick = (e) => {
   const b = e.target.closest("button[data-tf]"); if (!b) return;
-  state.tf = b.dataset.tf; $("tfBtns").querySelectorAll("button").forEach((x) => (x.className = x === b ? "on" : "")); loadLiveBars();
+  state.tf = b.dataset.tf; $("tfBtns").querySelectorAll("button").forEach((x) => (x.className = x === b ? "active" : "")); loadLiveBars();
 };
 $("tvFeed").onchange = () => { state.tvKey = ""; renderTV(); };
 $("repDate").onchange = loadReplayPoints; $("repRefresh").onclick = loadReplayDates;
@@ -835,7 +912,7 @@ $("proxy").value = localStorage.getItem("proxy") || $("proxy").value;
 $("proxy").onchange = () => { localStorage.setItem("proxy", $("proxy").value); setSymbol(state.symbol); };
 $("interval").onchange = schedule;
 $("toggle").onclick = () => { state.paused = !state.paused; $("toggle").textContent = state.paused ? "▶" : "⏸"; schedule(); };
-const setDir = (dir) => { state.adv.dir = dir; $("advTarget").value = ""; $("dirUp").className = dir === "up" ? "on" : ""; $("dirDown").className = dir === "down" ? "on" : ""; render(); };
+const setDir = (dir) => { state.adv.dir = dir; $("advTarget").value = ""; $("dirUp").className = dir === "up" ? "call active" : ""; $("dirDown").className = dir === "down" ? "put active" : ""; render(); };
 $("dirUp").onclick = () => setDir("up"); $("dirDown").onclick = () => setDir("down");
 ["advHold", "advTarget"].forEach((id) => ($(id).oninput = render));
 function schedule() { clearInterval(state.timer); if (!state.paused) state.timer = setInterval(tick, Math.max(1, +$("interval").value) * 1000); }
@@ -886,3 +963,57 @@ $("symbol").value = state.symbol;
 updateRecUI();
 document.addEventListener("visibilitychange", () => !document.hidden && tick());
 probeExpiries(); loadLiveBars(); renderTV(); loadReplayDates(); schedule();
+
+// Settings Popover Toggle
+if ($("btnSettingsToggle")) {
+  $("btnSettingsToggle").onclick = (e) => {
+    e.stopPropagation();
+    $("settingsMenu").classList.toggle("hidden");
+  };
+}
+document.addEventListener("click", (e) => {
+  const menu = $("settingsMenu");
+  if (menu && !menu.classList.contains("hidden") && !e.target.closest("#settingsMenu") && !e.target.closest("#btnSettingsToggle")) {
+    menu.classList.add("hidden");
+  }
+});
+
+// Hold Segment
+if ($("holdSegment")) {
+  $("holdSegment").onclick = (e) => {
+    const btn = e.target.closest("button[data-hold]");
+    if (!btn) return;
+    $("holdSegment").querySelectorAll("button").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    $("advHold").value = btn.dataset.hold;
+    render();
+  };
+}
+
+// Candidate click smooth scroll to strike
+if ($("advCandidates")) {
+  $("advCandidates").onclick = (e) => {
+    const card = e.target.closest(".candidate[data-k]");
+    if (!card) return;
+    const strike = card.dataset.k;
+    const targetTd = document.querySelector(`td.strike-col[data-k="${strike}"]`);
+    if (targetTd) {
+      targetTd.scrollIntoView({ behavior: "smooth", block: "center" });
+      const origBg = targetTd.style.background;
+      targetTd.style.background = "#3c67a5";
+      targetTd.style.boxShadow = "0 0 15px rgba(76, 141, 255, 0.8)";
+      setTimeout(() => {
+        targetTd.style.background = origBg;
+        targetTd.style.boxShadow = "";
+      }, 1500);
+    }
+  };
+}
+
+if ($("btnToggleCols")) {
+  $("btnToggleCols").onclick = () => {
+    state.columnMode = state.columnMode === "figma" ? "all" : "figma";
+    localStorage.setItem("columnMode", state.columnMode);
+    render();
+  };
+}
