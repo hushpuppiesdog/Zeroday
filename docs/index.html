@@ -46,12 +46,45 @@
   </div>
 
   <div class="control-group direction-filter">
-    <span class="control-label">옵션</span>
+    <span class="control-label">옵션 뷰</span>
     <div class="segment">
+      <button id="btnViewAll" class="active" type="button">양방향</button>
       <button id="btnViewCall" type="button">콜</button>
       <button id="btnViewPut" type="button">풋</button>
-      <button id="btnViewAll" class="active" type="button">양방향</button>
     </div>
+  </div>
+
+  <div class="control-group">
+    <span class="control-label">행사가</span>
+    <select id="rangeSelect" class="select-control">
+      <option value="15">±15 (스캘핑)</option>
+      <option value="35" selected>±35 (표준 권장)</option>
+      <option value="60">±60 (넓게)</option>
+      <option value="100">±100 (아주 넓게)</option>
+      <option value="999">전체 (모조리 남김없이)</option>
+    </select>
+    <input id="range" type="number" value="35" min="5" max="999" style="display:none">
+  </div>
+
+  <div class="control-group">
+    <span class="control-label">⚡ CFD 지수</span>
+    <div class="input-card" style="margin-top:0; height:32px; width:110px; border-color:var(--gold);">
+      <input id="cfdSpot" type="number" step="0.1" placeholder="자동 (수정가능)" style="color:var(--gold); font-weight:700; font-size:12px;">
+    </div>
+  </div>
+
+  <div class="control-group">
+    <span class="control-label">갱신</span>
+    <div class="input-card" style="margin-top:0; height:34px; width:55px;">
+      <input id="interval" type="number" value="3" min="1" max="30">
+    </div>
+    <span style="font-size:11px; color:var(--muted)">초</span>
+  </div>
+
+  <div class="control-group">
+    <button id="btnTvPopup" class="outline" type="button" title="트레이딩뷰 독립 분리">📺 트뷰 새창</button>
+    <button id="btnToggleChart" class="outline" type="button" title="차트를 접고 옵션 체인을 전체 화면으로 봅니다">체인 ⛶</button>
+    <button id="exportChainCsv" class="outline" type="button" title="현재 화면의 체인 및 그릭스를 CSV로 내보내기">📥 CSV</button>
   </div>
 
   <div class="market-status">
@@ -61,38 +94,20 @@
   </div>
 
   <div class="settings-wrap">
-    <button id="btnSettingsToggle" class="settings-button" type="button">
+    <button id="btnSettingsToggle" class="settings-button" type="button" title="추가 설정">
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <circle cx="12" cy="12" r="3"></circle>
         <path d="M19.4 15a1.8 1.8 0 0 0 .36 2l.06.06-2.12 2.12-.06-.06a1.8 1.8 0 0 0-2-.36 1.8 1.8 0 0 0-1.1 1.65V20.5h-3v-.09a1.8 1.8 0 0 0-1.1-1.65 1.8 1.8 0 0 0-2 .36l-.06.06-2.12-2.12.06-.06a1.8 1.8 0 0 0 .36-2 1.8 1.8 0 0 0-1.65-1.1H5v-3h.09a1.8 1.8 0 0 0 1.65-1.1 1.8 1.8 0 0 0-.36-2l-.06-.06 2.12-2.12.06.06a1.8 1.8 0 0 0 2 .36 1.8 1.8 0 0 0 1.1-1.65V3.5h3v.09a1.8 1.8 0 0 0 1.1 1.65 1.8 1.8 0 0 0 2-.36l.06-.06 2.12 2.12-.06.06a1.8 1.8 0 0 0-.36 2 1.8 1.8 0 0 0 1.65 1.1H21v3h-.09A1.8 1.8 0 0 0 19.4 15Z"></path>
       </svg>
-      <span>설정</span>
+      <span>더보기</span>
     </button>
     <div id="settingsMenu" class="settings-menu hidden">
       <h3>대시보드 상세 설정</h3>
-      <label>⚡ 실시간 CFD 지수
-        <input id="cfdSpot" type="number" step="0.1" placeholder="자동수신 (수정가능)" style="width:120px">
-      </label>
-      <label>행사가 표시 범위
-        <select id="rangeSelect">
-          <option value="15">±15 (스캘핑 집중)</option>
-          <option value="35" selected>±35 (표준 권장)</option>
-          <option value="60">±60 (넓게)</option>
-          <option value="100">±100 (아주 넓게)</option>
-          <option value="999">전체 (모조리 남김없이)</option>
-        </select>
-      </label>
-      <input id="range" type="number" value="35" min="5" max="999" style="display:none">
-      <label>시세 갱신 주기
-        <input id="interval" type="number" value="3" min="1" max="30" style="width:50px"> 초
-      </label>
       <label>로컬 프록시 주소
-        <input id="proxy" value="http://127.0.0.1:8791" style="width:130px">
+        <input id="proxy" value="http://127.0.0.1:8791" style="width:140px">
       </label>
-      <button id="btnTvPopup" type="button">📺 트뷰 새창 독립 분리 (듀얼모니터용)</button>
-      <button id="btnToggleChart" type="button">체인 전체화면 ⛶</button>
       <button id="btnQuickCollect" type="button">📥 오늘 아카이브 즉시 수집</button>
-      <button id="btnClearDb" type="button" style="color:var(--red); border-color:#7f1d1d">🗑️ 녹화 DB(history.db) 비우기</button>
+      <button id="btnClearDb" type="button" style="color:var(--red); border-color:#7f1d1d">🗑️ 임시 녹화 DB(history.db) 비우기</button>
     </div>
   </div>
 </div>
@@ -103,194 +118,197 @@
 </div>
 
 <main class="dashboard">
-  <div class="desktop-grid">
-    <!-- Left Card: Real-time SPX Chart -->
-    <section class="card chart-card" id="chartBox">
-      <div class="section-head">
-        <div>
-          <p class="eyebrow">실시간 지수</p>
-          <h2 id="chartTitle">SPX 차트</h2>
+  <!-- Top Section: SPX Chart Card -->
+  <section class="card chart-card" id="chartBox">
+    <div class="section-head">
+      <div>
+        <p class="eyebrow">실시간 지수 피드</p>
+        <h2 id="chartTitle">SPX 차트</h2>
+      </div>
+      <div class="head-actions">
+        <div class="period-tabs">
+          <button id="tabBtnLive" class="active" type="button">📈 실시간 차트 (Webull)</button>
+          <button id="tabBtnTV" type="button">📺 TradingView 위젯</button>
+          <button id="tabBtnRep" type="button">🕰️ 과거 리플레이 · 고점 비교</button>
         </div>
-        <div class="head-actions">
-          <div class="period-tabs">
-            <button id="tabBtnLive" class="active" type="button">1분봉 (Webull)</button>
-            <button id="tabBtnTV" type="button">TradingView</button>
-            <button id="tabBtnRep" type="button">과거 리플레이</button>
+        <a id="tvOpen" href="https://www.tradingview.com/chart/" target="_blank" rel="noopener">
+          <button class="icon-button" type="button" title="트뷰 새창">↗</button>
+        </a>
+        <button id="chartFold" style="display:none"></button>
+      </div>
+    </div>
+
+    <div id="chartBody">
+      <div id="tabLive">
+        <div class="timeframe-bar">
+          <span>봉 간격:</span>
+          <div class="segment" id="tfBtns">
+            <button data-tf="M1" class="active" type="button">1분</button>
+            <button data-tf="M5" type="button">5분</button>
+            <button data-tf="M15" type="button">15분</button>
+            <button data-tf="M60" type="button">1시간</button>
           </div>
-          <a id="tvOpen" href="https://www.tradingview.com/chart/" target="_blank" rel="noopener">
-            <button class="icon-button" type="button" title="트뷰 새창">↗</button>
-          </a>
-          <button id="chartFold" style="display:none"></button>
+          <span id="barStat"></span>
+        </div>
+
+        <div class="chart-wrap">
+          <div class="chart-price">
+            <span id="heroPrice">$5,967.84</span>
+            <span id="heroChange" class="pos">+24.38 (+0.41%)</span>
+          </div>
+          <div id="liveChart" class="chart-canvas"></div>
+        </div>
+
+        <div class="stats-row">
+          <div>
+            <span>시가</span>
+            <strong id="statOpen">–</strong>
+          </div>
+          <div>
+            <span>고가</span>
+            <strong id="statHigh">–</strong>
+          </div>
+          <div>
+            <span>저가</span>
+            <strong id="statLow">–</strong>
+          </div>
+          <div>
+            <span>변동폭</span>
+            <strong id="statRange">–</strong>
+          </div>
         </div>
       </div>
 
-      <div id="chartBody">
-        <div id="tabLive">
-          <div class="timeframe-bar">
-            <span>봉 간격:</span>
-            <div class="segment" id="tfBtns">
-              <button data-tf="M1" class="active" type="button">1분</button>
-              <button data-tf="M5" type="button">5분</button>
-              <button data-tf="M15" type="button">15분</button>
-              <button data-tf="M60" type="button">1시간</button>
-            </div>
-            <span id="barStat"></span>
-          </div>
-
-          <div class="chart-wrap">
-            <div class="chart-price">
-              <span id="heroPrice">$5,967.84</span>
-              <span id="heroChange" class="pos">+24.38 (+0.41%)</span>
-            </div>
-            <div id="liveChart" class="chart-canvas"></div>
-          </div>
-
-          <div class="stats-row">
-            <div>
-              <span>시가</span>
-              <strong id="statOpen">–</strong>
-            </div>
-            <div>
-              <span>고가</span>
-              <strong id="statHigh">–</strong>
-            </div>
-            <div>
-              <span>저가</span>
-              <strong id="statLow">–</strong>
-            </div>
-            <div>
-              <span>변동폭</span>
-              <strong id="statRange">–</strong>
-            </div>
-          </div>
+      <div id="tabTV" class="hidden">
+        <div style="padding:10px 14px; background:#11151c; border-bottom:1px solid var(--line); display:flex; gap:10px; align-items:center;">
+          <label id="tvFeedWrap" class="hidden">SPX 피드: 
+            <select id="tvFeed" class="select-control" style="height:30px; font-size:11px">
+              <option value="OANDA:SPX500USD">OANDA:SPX500USD (CFD 실시간)</option>
+              <option value="TVC:SPX">TVC:SPX (지수 · 지연 가능)</option>
+            </select>
+          </label>
+          <span style="font-size:11px; color:var(--muted)">※ 거래소 규정상 외부 위젯은 지연될 수 있습니다. 실시간 유료 계정은 오른쪽 [↗] 새창을 권장합니다.</span>
         </div>
+        <div id="tvBox" style="width:100%; height:360px"></div>
+      </div>
 
-        <div id="tabTV" class="hidden">
-          <div style="padding:10px 14px; background:#11151c; border-bottom:1px solid var(--line); display:flex; gap:10px; align-items:center;">
-            <label id="tvFeedWrap" class="hidden">SPX 피드: 
-              <select id="tvFeed" class="select-control" style="height:30px; font-size:11px">
-                <option value="OANDA:SPX500USD">OANDA:SPX500USD (CFD 실시간)</option>
-                <option value="TVC:SPX">TVC:SPX (지수 · 지연 가능)</option>
+      <div id="tabRep" class="hidden">
+        <div style="padding:10px 14px; background:#11151c; border-bottom:1px solid var(--line); display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+          <label style="font-size:11px; color:var(--muted); display:flex; align-items:center; gap:6px;">날짜 
+            <select id="repDate" class="select-control" style="height:30px; font-size:11px"></select>
+          </label>
+          <button id="repRefresh" class="outline" type="button">새로고침</button>
+          <button id="btnCollectToday" class="outline" type="button">📥 오늘 수집</button>
+          <button id="btnSyncPull" class="outline" type="button">🔄 깃허브 동기화</button>
+          <button id="jumpLow" class="outline" type="button">▼ 저점으로</button>
+          <button id="jumpHigh" class="outline" type="button">▲ 고점으로</button>
+          <button id="autoLowHigh" class="outline" style="color:var(--blue)" type="button">⚡ 저점→고점 자동 비교</button>
+          <button id="exportDayCsv" class="outline" type="button">📥 하루전체 CSV</button>
+          <button id="openDataDir" class="outline" type="button">📂 폴더</button>
+          <button id="syncGithub" class="outline" type="button">☁️ 백업</button>
+          <button id="backLive" class="outline hidden" style="color:var(--gold)" type="button">🔴 실시간 복귀</button>
+        </div>
+        <div style="padding:8px 14px; display:flex; gap:10px; align-items:center; background:#0e1116">
+          <input id="repSlider" type="range" min="0" max="0" value="0" style="flex:1">
+          <span id="repLabel" style="font-size:11px; color:var(--muted)">기록 불러오는 중…</span>
+        </div>
+        <div id="repChart" class="chart-canvas" style="height:210px; padding:6px 14px"></div>
+        <div id="cmpBox" style="padding:10px 14px; border-top:1px solid var(--line); background:#11151c">
+          <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:6px">
+            <strong style="font-size:11px; color:#fff">구간 그릭스 비교</strong>
+            <button id="setA" class="outline" type="button">A: 진입 고정</button>
+            <button id="setB" class="outline" type="button">B: 청산 고정</button>
+            <label style="font-size:11px; color:var(--muted)">옵션 
+              <select id="cmpCp" style="background:#10141b; color:#fff; border:1px solid var(--line); border-radius:4px; padding:2px 6px">
+                <option value="C">콜 (CALL)</option>
+                <option value="P">풋 (PUT)</option>
               </select>
             </label>
-            <span style="font-size:11px; color:var(--muted)">※ 실시간 유료 계정은 오른쪽 [↗] 새창을 권장합니다.</span>
-          </div>
-          <div id="tvBox" style="width:100%; height:340px"></div>
-        </div>
-
-        <div id="tabRep" class="hidden">
-          <div style="padding:10px 14px; background:#11151c; border-bottom:1px solid var(--line); display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
-            <label style="font-size:11px; color:var(--muted); display:flex; align-items:center; gap:6px;">날짜 
-              <select id="repDate" class="select-control" style="height:30px; font-size:11px"></select>
+            <label style="font-size:11px; color:var(--muted)">행사가 
+              <select id="cmpStrike" style="background:#10141b; color:#fff; border:1px solid var(--line); border-radius:4px; padding:2px 6px"></select>
             </label>
-            <button id="repRefresh" class="outline" type="button">새로고침</button>
-            <button id="btnCollectToday" class="outline" type="button">📥 오늘 수집</button>
-            <button id="btnSyncPull" class="outline" type="button">🔄 깃허브 동기화</button>
-            <button id="jumpLow" class="outline" type="button">▼ 저점으로</button>
-            <button id="jumpHigh" class="outline" type="button">▲ 고점으로</button>
-            <button id="autoLowHigh" class="outline" style="color:var(--blue)" type="button">⚡ 저점→고점 자동 비교</button>
-            <button id="exportDayCsv" class="outline" type="button">📥 하루전체 CSV</button>
-            <button id="openDataDir" class="outline" type="button">📂 폴더</button>
-            <button id="syncGithub" class="outline" type="button">☁️ 백업</button>
-            <button id="backLive" class="outline hidden" style="color:var(--gold)" type="button">🔴 실시간 복귀</button>
           </div>
-          <div style="padding:8px 14px; display:flex; gap:10px; align-items:center; background:#0e1116">
-            <input id="repSlider" type="range" min="0" max="0" value="0" style="flex:1">
-            <span id="repLabel" style="font-size:11px; color:var(--muted)">기록 불러오는 중…</span>
-          </div>
-          <div id="repChart" class="chart-canvas" style="height:210px; padding:6px 14px"></div>
-          <div id="cmpBox" style="padding:10px 14px; border-top:1px solid var(--line); background:#11151c">
-            <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:6px">
-              <strong style="font-size:11px; color:#fff">구간 그릭스 비교</strong>
-              <button id="setA" class="outline" type="button">A: 진입 고정</button>
-              <button id="setB" class="outline" type="button">B: 청산 고정</button>
-              <label style="font-size:11px; color:var(--muted)">옵션 
-                <select id="cmpCp" style="background:#10141b; color:#fff; border:1px solid var(--line); border-radius:4px; padding:2px 6px">
-                  <option value="C">콜 (CALL)</option>
-                  <option value="P">풋 (PUT)</option>
-                </select>
-              </label>
-              <label style="font-size:11px; color:var(--muted)">행사가 
-                <select id="cmpStrike" style="background:#10141b; color:#fff; border:1px solid var(--line); border-radius:4px; padding:2px 6px"></select>
-              </label>
-            </div>
-            <div id="cmpOut" style="font-size:11px; color:var(--muted)">시점을 클릭하거나 자동 비교를 누르면 진입 시점과 고점의 그릭스·수익률을 비교합니다.</div>
-          </div>
+          <div id="cmpOut" style="font-size:11px; color:var(--muted)">시점을 클릭하거나 자동 비교를 누르면 진입 시점과 고점의 그릭스·수익률을 비교합니다.</div>
         </div>
       </div>
-    </section>
+    </div>
+  </section>
 
-    <!-- Right Card: Buy Advisor -->
-    <section class="card advisor-card" id="advisor">
-      <div class="section-head">
-        <div>
-          <p class="eyebrow blue">AI 분석</p>
-          <h2>매수 어드바이저</h2>
+  <!-- Middle Section: Buy Advisor Card (Full Width for complete Greek matrix) -->
+  <section class="card advisor-card" id="advisor" style="margin-top:16px;">
+    <div class="section-head">
+      <div>
+        <p class="eyebrow blue">AI Black-Scholes 분석 엔진</p>
+        <h2>🎯 매수 어드바이저</h2>
+      </div>
+      <span class="live-pill">
+        <i></i> 실시간 분석
+      </span>
+    </div>
+
+    <div class="advisor-controls" style="grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));">
+      <label>
+        ① 방향 선택
+        <div class="segment">
+          <button id="dirUp" class="call active" type="button">상방 (콜)</button>
+          <button id="dirDown" class="put" type="button">하방 (풋)</button>
         </div>
-        <span class="live-pill">
-          <i></i> 실시간
-        </span>
-      </div>
+      </label>
 
-      <div class="advisor-controls">
-        <label>
-          방향
-          <div class="segment">
-            <button id="dirUp" class="call active" type="button">콜 상승</button>
-            <button id="dirDown" class="put" type="button">풋 하락</button>
-          </div>
-        </label>
-
-        <label>
-          보유 시간
-          <div class="segment" id="holdSegment">
-            <button data-hold="15" type="button">15분</button>
-            <button data-hold="30" type="button">30분</button>
-            <button data-hold="60" class="active" type="button">1시간</button>
-            <button data-hold="9999" type="button">장마감</button>
-          </div>
-          <select id="advHold" style="display:none">
-            <option value="15">15분</option>
-            <option value="30">30분</option>
-            <option value="60" selected>1시간</option>
-            <option value="120">2시간</option>
-            <option value="180">3시간</option>
-            <option value="9999">장 마감까지</option>
-          </select>
-        </label>
-
-        <div class="input-grid">
-          <label>
-            목표 예상 지수
-            <div class="input-card">
-              <span>$</span>
-              <input id="advTarget" type="number" step="any" placeholder="자동">
-            </div>
-          </label>
-          <label>
-            기초자산 현재가
-            <div class="input-card">
-              <span>$</span>
-              <input id="advSpotDisplay" readonly value="–">
-            </div>
-          </label>
+      <label>
+        ② 보유 시간
+        <div class="segment" id="holdSegment">
+          <button data-hold="15" type="button">15분</button>
+          <button data-hold="30" type="button">30분</button>
+          <button data-hold="60" class="active" type="button">1시간</button>
+          <button data-hold="120" type="button">2시간</button>
+          <button data-hold="9999" type="button">장마감</button>
         </div>
-      </div>
+        <select id="advHold" style="display:none">
+          <option value="15">15분</option>
+          <option value="30">30분</option>
+          <option value="60" selected>1시간</option>
+          <option value="120">2시간</option>
+          <option value="180">3시간</option>
+          <option value="9999">장 마감까지</option>
+        </select>
+      </label>
 
-      <div class="recommend-head">
-        <h3>AI 추천 계약 (TOP 5)</h3>
-        <span id="advSubhead">손익비 및 기대수익 순</span>
-      </div>
+      <label>
+        ③ 목표 예상 지수
+        <div class="input-card">
+          <span>$</span>
+          <input id="advTarget" type="number" step="any" placeholder="자동">
+        </div>
+      </label>
 
-      <div id="advCandidates" class="candidate-list">
-        <!-- Rendered by renderAdvisor() -->
-      </div>
-      <div id="advOut" style="display:none"></div>
-    </section>
-  </div>
+      <label>
+        기초자산 현재가
+        <div class="input-card">
+          <span>$</span>
+          <input id="advSpotDisplay" readonly value="–">
+        </div>
+      </label>
+    </div>
 
-  <!-- Bottom Card: SPX Option Chain -->
-  <section class="card chain-card desktop-chain">
+    <!-- Top 5 Candidate Quick Cards -->
+    <div class="recommend-head">
+      <h3>AI 추천 계약 (TOP 5 핵심 요약)</h3>
+      <span id="advSubhead">손익비 및 기대수익 순</span>
+    </div>
+
+    <div id="advCandidates" class="candidate-list" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:8px;">
+      <!-- Quick Cards -->
+    </div>
+
+    <!-- Complete 13-Column Analysis Matrix -->
+    <div id="advOut" style="padding:10px 16px 14px;">
+      <!-- Complete Matrix Table -->
+    </div>
+  </section>
+
+  <!-- Bottom Section: SPX Option Chain Card -->
+  <section class="card chain-card desktop-chain" style="margin-top:16px;">
     <div class="section-head chain-head">
       <div>
         <p class="eyebrow" id="chainEyebrow">만기 0DTE · 오늘</p>
@@ -298,20 +316,12 @@
       </div>
       <div class="chain-actions">
         <span class="updated" id="chainUpdated">실시간 갱신</span>
-        <button id="btnToggleCols" class="outline" type="button" title="11개 핵심 컬럼 / 27개 전체 그릭스 전환">
+        <button id="btnToggleCols" class="outline" type="button" title="핵심 11개 / 전체 27개 그릭스 컬럼 전환">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect height="16" rx="2" width="18" x="3" y="4"></rect>
             <path d="M9 4v16M15 4v16"></path>
           </svg>
-          <span id="colModeTxt">컬럼: 핵심 11개</span>
-        </button>
-        <button id="exportChainCsv" class="outline" type="button" title="현재 체인 및 그릭스를 CSV로 내보내기">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-            <polyline points="7 10 12 15 17 10"></polyline>
-            <line x1="12" y1="15" x2="12" y2="3"></line>
-          </svg>
-          CSV 내보내기
+          <span id="colModeTxt">컬럼: 전체 그릭스</span>
         </button>
       </div>
     </div>

@@ -8,6 +8,8 @@ const DEBUG_NO_SPOT = new URLSearchParams(location.search).get("noSpot") === "1"
 const state = {
   symbol: (localStorage.getItem("symbol") || "SPX").toUpperCase(),
   expiry: localStorage.getItem("expiry") || null,
+  viewMode: localStorage.getItem("viewMode") || "all",
+  columnMode: localStorage.getItem("columnMode") === "figma" ? "figma" : "all",
   dates: [], paused: false, timer: null, busy: false, data: null, gen: 0,
   lastSpot: {}, hist: [], adv: { dir: "up" }, recs: new Set(), recList: [], chat: [],
   tab: "live", tf: "M1", folded: false, tvKey: "",
@@ -432,8 +434,8 @@ function render() {
   if ($("chainEyebrow")) $("chainEyebrow").textContent = `만기 0DTE · ${dayLabel(d.date)}`;
   if ($("chainUpdated")) $("chainUpdated").textContent = new Date().toLocaleTimeString("en-GB") + " 갱신";
 
-  const isFigmaCols = (state.columnMode || "figma") === "figma";
-  if ($("colModeTxt")) $("colModeTxt").textContent = isFigmaCols ? "컬럼: 핵심 11개" : "컬럼: 전체 그릭스";
+  const isFigmaCols = state.columnMode === "figma";
+  if ($("colModeTxt")) $("colModeTxt").textContent = isFigmaCols ? "컬럼: 핵심 11개" : "컬럼: 전체 그릭스 (27개)";
 
   const callCols = isFigmaCols ? FIGMA_COLS_CALL : ALL_COLS;
   const putCols = isFigmaCols ? FIGMA_COLS_PUT : [...ALL_COLS].reverse();
@@ -1012,7 +1014,7 @@ if ($("advCandidates")) {
 
 if ($("btnToggleCols")) {
   $("btnToggleCols").onclick = () => {
-    state.columnMode = state.columnMode === "figma" ? "all" : "figma";
+    state.columnMode = state.columnMode === "all" ? "figma" : "all";
     localStorage.setItem("columnMode", state.columnMode);
     render();
   };
