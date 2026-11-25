@@ -1146,3 +1146,7 @@ tr.spot td {
   margin-top: 8px;
   line-height: 1.4;
 }
+
+.controlbar button, .segment button, .outline, .icon-button-accent, .icon-button-rec, .period-tabs button {
+  white-space: nowrap !important;
+}

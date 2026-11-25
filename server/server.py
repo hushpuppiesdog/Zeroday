@@ -374,13 +374,11 @@ class WebullProvider:
         return {}
 
     def snapshots(self, symbols, raw=False):
-        import time as _t
-        payloads = []
-        batches = [symbols[i:i + 20] for i in range(0, len(symbols), 20)]
-        for i, b in enumerate(batches):
-            payloads.append(self._opt_batch(b))
-            if i < len(batches) - 1:
-                _t.sleep(0.35)  # Rate limit 방지
+        batches = [symbols[i:i + 25] for i in range(0, len(symbols), 25)]
+        try:
+            payloads = list(self.pool.map(self._opt_batch, batches))
+        except Exception:
+            payloads = [self._opt_batch(b) for b in batches]
         if raw:
             return payloads
         return [normalize(i) for p in payloads for i in extract_items(p) if isinstance(i, dict)]

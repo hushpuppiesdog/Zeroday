@@ -246,7 +246,7 @@
       </span>
     </div>
 
-    <div class="advisor-controls" style="grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));">
+    <div class="advisor-controls" style="grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px;">
       <label>
         ① 방향 선택
         <div class="segment">
@@ -256,22 +256,20 @@
       </label>
 
       <label>
-        ② 보유 시간
-        <div class="segment" id="holdSegment">
-          <button data-hold="15" type="button">15분</button>
-          <button data-hold="30" type="button">30분</button>
-          <button data-hold="60" class="active" type="button">1시간</button>
-          <button data-hold="120" type="button">2시간</button>
-          <button data-hold="9999" type="button">장마감</button>
+        ② 보유 시간 (분 단위 직접 입력)
+        <div style="display:flex; align-items:center; gap:6px; margin-top:5px; flex-wrap:wrap;">
+          <div class="input-card" style="margin-top:0; width:85px; height:34px;">
+            <input id="advHold" type="number" min="1" max="9999" value="60" style="text-align:center; font-weight:700; width:45px;">
+            <span style="font-size:11px; font-weight:600;">분</span>
+          </div>
+          <div class="segment" id="holdSegment">
+            <button data-hold="15" type="button" style="padding:0 7px;">15m</button>
+            <button data-hold="30" type="button" style="padding:0 7px;">30m</button>
+            <button data-hold="60" class="active" type="button" style="padding:0 7px;">1h</button>
+            <button data-hold="120" type="button" style="padding:0 7px;">2h</button>
+            <button data-hold="9999" type="button" style="padding:0 7px;">마감</button>
+          </div>
         </div>
-        <select id="advHold" style="display:none">
-          <option value="15">15분</option>
-          <option value="30">30분</option>
-          <option value="60" selected>1시간</option>
-          <option value="120">2시간</option>
-          <option value="180">3시간</option>
-          <option value="9999">장 마감까지</option>
-        </select>
       </label>
 
       <label>

@@ -149,7 +149,6 @@ async function getSpot(name, date) {
     return { spot: cfdInput, src: "실시간 CFD 직접입력" };
   }
 
-  // 2. 옵션 체인 호가 기반 풋-콜 패리티 실시간 역산 (C - P + K = S) -> 가장 정확한 실시간 현물가
   const sp = SPECIAL[name], cfg0 = cfgOf(name, state.lastSpot[name]);
   let seed = state.lastSpot[name];
   if (!seed && sp?.proxyEtf) {
@@ -157,16 +156,25 @@ async function getSpot(name, date) {
   }
   if (!seed) seed = name === "SPX" ? 5980 : (name === "QQQ" ? 515 : 600);
 
-  if (date) {
-    try {
-      const p = await parityFetch(seed, cfg0, date, 10);
-      if (p) { state.lastSpot[name] = p; return { spot: p, src: "실시간 옵션 패리티 역산 (C−P+K)" }; }
-    } catch (e) { /* ignore */ }
+  // 2. 이미 로드된 최근 옵션 데이터가 있다면 별도 네트워크 호출 없이 즉시 패리티 역산! (초고속 0ms)
+  if (state.data?.rows && date === state.data.date) {
+    const atm = state.data.atm || Math.round(seed / cfg0.step) * cfg0.step;
+    const c = state.data.rows[occ(cfg0.root, date, "C", atm)];
+    const p = state.data.rows[occ(cfg0.root, date, "P", atm)];
+    if (c?.bid != null && c?.ask != null && p?.bid != null && p?.ask != null) {
+      const diff = (c.bid + c.ask) / 2 - (p.bid + p.ask) / 2;
+      const paritySpot = atm + diff;
+      state.lastSpot[name] = paritySpot;
+      return { spot: paritySpot, src: "실시간 옵션 패리티 역산 (C−P+K)" };
+    }
   }
 
-  // 3. 위불 기초자산 시세 조회 시도
-  if (!DEBUG_NO_SPOT) {
-    try { const p = (await api("/api/underlying?symbol=" + name)).price; if (p) return { spot: p, src: "Webull 시세" }; } catch (e) { /* parity */ }
+  // 3. 첫 로드 시에만 패리티 조회 시도 (기존 캐시 없을 때)
+  if (date && !state.lastSpot[name]) {
+    try {
+      const p = await parityFetch(seed, cfg0, date, 4);
+      if (p) { state.lastSpot[name] = p; return { spot: p, src: "실시간 옵션 패리티 역산 (C−P+K)" }; }
+    } catch (e) { /* ignore */ }
   }
 
   return state.lastSpot[name] ? { spot: state.lastSpot[name], src: "이전값 (유지)" } : { spot: seed, src: "기본 기준가" };
@@ -200,18 +208,10 @@ async function tick(forceRecord = false) {
     let targetHalf = +$("range").value || 35;
     if (targetHalf >= 900) targetHalf = name === "SPX" ? 80 : 50;
 
-    // 점진적 초고속 로딩:
-    // Stage 1 (즉시 표시): ATM ±4개 (총 9개 행사가, 콜/풋 18개 심볼 -> 0.2초 초고속 즉시 렌더링!)
-    // Stage 2 (핵심 확장): ATM ±10개 (총 21개 행사가 -> 0.5초 뒤 확장)
-    // Stage 3 (전체 확장): 사용자가 지정한 전체 범위 (스르륵 채움)
-    let half = targetHalf;
-    if (state.loadStage === 1) half = Math.min(4, targetHalf);
-    else if (state.loadStage === 2) half = Math.min(10, targetHalf);
-
     const got = await getSpot(name, date);
     if (!got) throw new Error(`${name} 현물가를 못 가져옴 (종목명 확인, 또는 옵션 시세 없음)`);
     const { spot, src } = got, cfg = cfgOf(name, spot), atm = Math.round(spot / cfg.step) * cfg.step, strikes = [];
-    for (let i = -half; i <= half; i++) strikes.push(atm + i * cfg.step);
+    for (let i = -targetHalf; i <= targetHalf; i++) strikes.push(atm + i * cfg.step);
     const syms = strikes.flatMap((k) => [occ(cfg.root, date, "C", k), occ(cfg.root, date, "P", k)]);
 
     // 수동 제어 녹화: 기본은 0 (녹화 안 함으로 초고속 유지), 사용자가 캡처하거나 녹화 켰을 때만 15초 주기로 기록!
@@ -234,22 +234,12 @@ async function tick(forceRecord = false) {
     }
 
     if (!state.replayFrame) {
-      const stageText = state.loadStage === 1 ? " (5개 즉시 로딩)" : (state.loadStage === 2 ? " (10개 확장…)" : "");
-      $("status").textContent = "● 실시간 " + new Date().toLocaleTimeString() + stageText;
+      $("status").textContent = "● 실시간 " + new Date().toLocaleTimeString();
       $("status").className = "ok";
-    }
-
-    // 다음 단계로 부드럽게 자동 확장 (네트워크 혼잡 방지)
-    if (state.loadStage === 1) {
-      state.loadStage = 2;
-      setTimeout(() => tick(false), 250);
-    } else if (state.loadStage === 2) {
-      state.loadStage = 3;
-      if (half < targetHalf) setTimeout(() => tick(false), 350);
     }
   } catch (e) {
     if (!state.replayFrame) { $("status").textContent = "● 오류"; $("status").className = "err"; }
-    $("err").textContent = String(e.message || e) + "\n(로컬 프록시 실행 중? START_MOCK.bat / START_WEBULL.bat)";
+    $("err").textContent = String(e.message || e);
   }
   state.busy = false;
   render();
@@ -346,7 +336,9 @@ function pushHistory(d) {
 // ---------- Buy Advisor & Chain Render (single leg-compute pass)
 function advise(d, T, legMap) {
   const dir = state.adv.dir, cp = dir === "up" ? "C" : "P";
-  const holdSel = +$("advHold").value, hold = Math.max(Math.min(holdSel, T * 365 * 24 * 60 - 1), 1);
+  const holdVal = parseFloat($("advHold").value);
+  const holdSel = isFinite(holdVal) && holdVal > 0 ? holdVal : 60;
+  const hold = Math.max(Math.min(holdSel, T * 365 * 24 * 60 - 1), 1);
   const defTarget = d.spot * (dir === "up" ? 1.003 : 0.997), targetInput = parseFloat($("advTarget").value);
   const target = isFinite(targetInput) ? targetInput : defTarget;
   $("advTarget").placeholder = fx(defTarget);
@@ -361,9 +353,15 @@ function advise(d, T, legMap) {
     out.push({ K, ask, cost: ask * MULT, delta: L.delta.v, theta: L.theta.v, gamma: L.gamma.v, itm: L.itm,
                rT, rF, rA, ratio, spreadPct: bid != null ? (ask - bid) / ask : null });
   }
-  // 목표 수익률 제약 없이 손익비와 기대수익률이 가장 우수한 상위 순위로 즉시 정렬!
   const sorted = out.sort((a, b) => b.ratio - a.ratio || b.rT - a.rT);
   return { cp, dir, hold, target, holdSel, best: sorted.slice(0, 5), all: sorted };
+}
+
+
+function updateAdvisorOnly() {
+  const d = activeData();
+  if (!d || !state.lastLegMap) return;
+  renderAdvisor(d, state.lastT, state.lastLegMap);
 }
 
 function renderAdvisor(d, T, legMap) {
@@ -424,6 +422,8 @@ function render() {
   const T = yearsTo(d.date, d.nowMs || nyNow());
   const legMap = {};
   for (const K of d.strikes) legMap[K] = { C: leg("C", d, K, T), P: leg("P", d, K, T) };
+  state.lastLegMap = legMap;
+  state.lastT = T;
   renderAdvisor(d, T, legMap);
 
   // Update Hero & Header Quote
@@ -914,9 +914,10 @@ $("proxy").value = localStorage.getItem("proxy") || $("proxy").value;
 $("proxy").onchange = () => { localStorage.setItem("proxy", $("proxy").value); setSymbol(state.symbol); };
 $("interval").onchange = schedule;
 $("toggle").onclick = () => { state.paused = !state.paused; $("toggle").textContent = state.paused ? "▶" : "⏸"; schedule(); };
-const setDir = (dir) => { state.adv.dir = dir; $("advTarget").value = ""; $("dirUp").className = dir === "up" ? "call active" : ""; $("dirDown").className = dir === "down" ? "put active" : ""; render(); };
+const setDir = (dir) => { state.adv.dir = dir; $("advTarget").value = ""; $("dirUp").className = dir === "up" ? "call active" : ""; $("dirDown").className = dir === "down" ? "put active" : ""; updateAdvisorOnly(); };
 $("dirUp").onclick = () => setDir("up"); $("dirDown").onclick = () => setDir("down");
-["advHold", "advTarget"].forEach((id) => ($(id).oninput = render));
+if ($("advHold")) $("advHold").oninput = () => { const v = +$("advHold").value; if ($("holdSegment")) $("holdSegment").querySelectorAll("button").forEach(b => b.classList.toggle("active", +b.dataset.hold === v)); updateAdvisorOnly(); };
+if ($("advTarget")) $("advTarget").oninput = updateAdvisorOnly;
 function schedule() { clearInterval(state.timer); if (!state.paused) state.timer = setInterval(tick, Math.max(1, +$("interval").value) * 1000); }
 
 function updateRecUI() {
@@ -988,7 +989,7 @@ if ($("holdSegment")) {
     $("holdSegment").querySelectorAll("button").forEach(b => b.classList.remove("active"));
     btn.classList.add("active");
     $("advHold").value = btn.dataset.hold;
-    render();
+    updateAdvisorOnly();
   };
 }
 
