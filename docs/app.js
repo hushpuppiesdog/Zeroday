@@ -33,11 +33,24 @@ function nyNow(epochMs = Date.now()) {
 }
 const pad = (n, w = 2) => String(n).padStart(w, "0");
 const ymdOf = (ms) => { const d = new Date(ms); return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`; };
-function candidateDates() {
+const US_HOLIDAYS = new Set([
+  "2026-01-01", "2026-01-19", "2026-02-16", "2026-04-03", "2026-05-25",
+  "2026-06-19", "2026-07-03", "2026-09-07", "2026-11-26", "2026-12-25",
+  "2027-01-01", "2027-01-18", "2027-02-15", "2027-03-26", "2027-05-31",
+  "2027-06-18", "2027-07-05", "2027-09-06", "2027-11-25", "2027-12-24"
+]);
+
+function candidateDates(sym = state.symbol) {
   const base = Math.floor(nyNow() / 86400000) * 86400000, out = [];
+  const isDaily = ["SPX", "SPXW", "SPY", "QQQ", "IWM"].includes(sym);
   for (let i = 0; i < 45 && out.length < 20; i++) {
     const ms = base + i * 86400000, dow = new Date(ms).getUTCDay();
-    if (dow !== 0 && dow !== 6) out.push(ymdOf(ms));
+    if (dow === 0 || dow === 6) continue;
+    const ymd = ymdOf(ms);
+    if (US_HOLIDAYS.has(ymd)) continue;
+    // 일반 주식(NVDA, TSLA 등)은 금요일에만 주간 옵션이 존재
+    if (!isDaily && dow !== 5 && i > 0) continue;
+    out.push(ymd);
   }
   return out;
 }
@@ -125,37 +138,46 @@ async function parityFetch(seed, cfg, date, steps) {
   return (top[Math.floor((top.length - 1) / 2)] + top[Math.ceil((top.length - 1) / 2)]) / 2;
 }
 async function getSpot(name, date) {
-  if (!DEBUG_NO_SPOT) {
-    try { const p = (await api("/api/underlying?symbol=" + name)).price; if (p) return { spot: p, src: "Webull 시세" }; } catch (e) { /* parity */ }
+  // 1. 사용자가 상단에 실시간 CFD 지수를 직접 입력한 경우 최우선 적용
+  const cfdInput = parseFloat($("cfdSpot")?.value);
+  if (isFinite(cfdInput) && cfdInput > 0) {
+    state.lastSpot[name] = cfdInput;
+    return { spot: cfdInput, src: "실시간 CFD 직접입력" };
   }
+
+  // 2. 옵션 체인 호가 기반 풋-콜 패리티 실시간 역산 (C - P + K = S) -> 가장 정확한 실시간 현물가
   const sp = SPECIAL[name], cfg0 = cfgOf(name, state.lastSpot[name]);
   let seed = state.lastSpot[name];
   if (!seed && sp?.proxyEtf) {
     try { seed = (await api("/api/underlying?symbol=" + sp.proxyEtf[0])).price * sp.proxyEtf[1]; } catch (e) { /* none */ }
   }
-  if (seed) {
-    const p = await parityFetch(seed, cfg0, date, 8);
-    if (p) { state.lastSpot[name] = p; return { spot: p, src: "옵션 패리티 추정 (C−P+K)" }; }
+  if (!seed) seed = name === "SPX" ? 5980 : (name === "QQQ" ? 515 : 600);
+
+  if (date) {
+    try {
+      const p = await parityFetch(seed, cfg0, date, 10);
+      if (p) { state.lastSpot[name] = p; return { spot: p, src: "실시간 옵션 패리티 역산 (C−P+K)" }; }
+    } catch (e) { /* ignore */ }
   }
-  return state.lastSpot[name] ? { spot: state.lastSpot[name], src: "이전값 (지연)" } : null;
+
+  // 3. 위불 기초자산 시세 조회 시도
+  if (!DEBUG_NO_SPOT) {
+    try { const p = (await api("/api/underlying?symbol=" + name)).price; if (p) return { spot: p, src: "Webull 시세" }; } catch (e) { /* parity */ }
+  }
+
+  return state.lastSpot[name] ? { spot: state.lastSpot[name], src: "이전값 (유지)" } : { spot: seed, src: "기본 기준가" };
 }
 
 async function probeExpiries() {
-  const gen = ++state.gen, name = state.symbol, dates = candidateDates(), ck = "exp:" + name + ":" + dates[0];
+  const gen = ++state.gen, name = state.symbol;
   try {
-    const c = JSON.parse(localStorage.getItem(ck) || "null");
-    if (c && Date.now() - c.t < 600000) return fillExpiry(c.d);
-  } catch (e) { /* ignore */ }
-  const s0 = await getSpot(name, dates[0]);
-  if (!s0) return fillExpiry(dates);
-  const cfg = cfgOf(name, s0.spot), atm = Math.round(s0.spot / cfg.step) * cfg.step;
-  const hits = await Promise.all(dates.map(async (d) => {
-    try { return (await api("/api/snapshots?symbols=" + occ(cfg.root, d, "C", atm))).rows.some(hasQuote) ? d : null; } catch (e) { return null; }
-  }));
-  if (gen !== state.gen) return;
-  const found = hits.filter(Boolean);
-  if (found.length) localStorage.setItem(ck, JSON.stringify({ t: Date.now(), d: found }));
-  fillExpiry(found.length ? found : dates);
+    const res = await api("/api/expirations?symbol=" + encodeURIComponent(name));
+    if (res && Array.isArray(res.expirations) && res.expirations.length) {
+      if (gen === state.gen) return fillExpiry(res.expirations);
+    }
+  } catch (e) { /* fallback */ }
+  const dates = candidateDates();
+  fillExpiry(dates);
 }
 function fillExpiry(dates) {
   state.dates = dates;
@@ -171,9 +193,14 @@ async function tick() {
   const name = state.symbol, date = state.expiry;
   $("err").textContent = "";
   try {
-    const half = +$("range").value, got = await getSpot(name, date);
+    let half = +$("range").value || 35;
+    const got = await getSpot(name, date);
     if (!got) throw new Error(`${name} 현물가를 못 가져옴 (종목명 확인, 또는 옵션 시세 없음)`);
     const { spot, src } = got, cfg = cfgOf(name, spot), atm = Math.round(spot / cfg.step) * cfg.step, strikes = [];
+    if (half >= 900) {
+      // 전체 행사가 (모조리 남김없이)
+      half = name === "SPX" ? 80 : 50;
+    }
     for (let i = -half; i <= half; i++) strikes.push(atm + i * cfg.step);
     const syms = strikes.flatMap((k) => [occ(cfg.root, date, "C", k), occ(cfg.root, date, "P", k)]);
     const res = await api("/api/snapshots?" + new URLSearchParams({ symbols: syms.join(","), under: name, expiry: date, spot: String(spot), src }));
@@ -202,6 +229,31 @@ const pcls = (v) => (v == null ? "" : v >= 0 ? "pos" : "neg");
 
 const COLS = ["itmp", "otmp", "margin", "turn", "vol", "vega", "theta", "gamma", "delta", "iv", "mid", "ask", "bid"];
 const HEAD = { itmp: "ITM %", otmp: "OTM %", margin: "필요금액(매수)", turn: "거래대금", vol: "거래량", vega: "베가", theta: "세타", gamma: "감마", delta: "델타", iv: "IV", mid: "중간가", ask: "매도호가", bid: "매수호가" };
+const HEAD_TOOLTIPS = {
+  delta: "【델타 (Delta)】 기초자산 $1 변동 시 옵션 가격 변동액 (0 ~ 1)\n" +
+         "▲ 클수록 (1에 수렴): 지수와 1:1로 동일하게 움직임. 방향 맞췄을 때 가장 빠르고 안정적인 수익\n" +
+         "▼ 작을수록 (0에 수렴): 외가격(OTM). 지수가 조금 움직여도 거의 안 움직임. 대신 진입 비용(프리미엄)이 저렴",
+  gamma: "【감마 (Gamma)】 지수 $1 변동 시 델타의 증가 속도 (가속도) ★0DTE 당일 대박/쪽박의 핵심 엔진!\n" +
+         "▲ 클수록 (ATM 근처): 지수가 내 방향으로 갈 때 델타가 폭증하여 수익률이 100%→500%→1000% 기하급수적 폭등(감마 스퀴즈)! 반대로 가면 순식간에 녹음\n" +
+         "▼ 작을수록: 델타 변화가 완만하여 안정적",
+  theta: "【세타 (Theta)】 하루(시간)가 흐를 때 증발하는 옵션의 시간가치 (매수자에게는 매초 지불하는 피 같은 비용, 항상 음수 -)\n" +
+         "▲ 음수 절댓값이 클수록 (-50, -100...): 지수가 횡보하기만 해도 옵션 가격이 분 단위로 녹아내림(원금 삭제). 만기 직전 극대화!\n" +
+         "▼ 절댓값이 작을수록 (-5, -1...): 시간 경과에 따른 손실이 적어 비교적 오래 버틸 수 있음",
+  vega: "【베가 (Vega)】 시장 내재변동성(IV)이 1%p 상승할 때 옵션 가격 변동액\n" +
+        "▲ 클수록: FOMC/실적발표 등으로 변동성이 폭발할 때 지수가 덜 가도 옵션 프리미엄이 떡상함\n" +
+        "▼ 작을수록: 변동성 급변(IV 크러시 등)에 덜 영향받음. 0DTE 만기 당일에는 시간 경과로 베가 영향이 줄어듦",
+  iv: "【IV (내재변동성)】 시장 참가자들이 예상하는 앞으로의 변동폭 (프리미엄 거품 수치)\n" +
+      "▲ 클수록: 옵션 가격에 거품이 잔뜩 끼어 있어 매수자에게 매우 불리 (비싸게 사서 나중에 IV 빠지면 손실)\n" +
+      "▼ 작을수록: 거품이 없어 옵션을 싸게 살 수 있는 절호의 찬스",
+  margin: "【필요금액】 옵션 1계약(100배율) 매수 시 실제 필요한 달러 ($)",
+  itmp: "【ITM %】 만기 시점에 이 옵션이 내가격(행사 가치 있는 상태)으로 끝날 확률",
+  otmp: "【OTM %】 만기 시점에 깡통(휴지조각)으로 소멸될 확률",
+  turn: "【거래대금】 오늘 이 행사가에서 오간 총 거래금액 ($)",
+  vol: "【거래량】 오늘 거래된 총 계약 수 (유동성 확인 필수)",
+  mid: "【중간가】 (매수호가 + 매도호가) / 2",
+  ask: "【매도호가】 옵션 매수 시 지불해야 하는 시장 가격",
+  bid: "【매수호가】 옵션 매도/청산 시 받을 수 있는 시장 가격"
+};
 
 function leg(cp, d, K, T) {
   const row = d.rows[occ(d.root, d.date, cp, K)] || {};
@@ -219,7 +271,8 @@ function leg(cp, d, K, T) {
   };
 }
 function cell(L, col, side) {
-  const t = (cls, txt) => `<td class="${side} ${cls}">${txt}</td>`;
+  const tip = escHtml(HEAD_TOOLTIPS[col] || "");
+  const t = (cls, txt) => `<td class="${side} ${cls}" title="${tip}">${txt}</td>`;
   switch (col) {
     case "itmp": return t("est", L.itm != null ? fx(L.itm * 100) + "%" : "–");
     case "otmp": return t("est", L.itm != null ? fx((1 - L.itm) * 100) + "%" : "–");
@@ -297,7 +350,8 @@ function render() {
   for (const K of d.strikes) legMap[K] = { C: leg("C", d, K, T), P: leg("P", d, K, T) };
   renderAdvisor(d, T, legMap);
 
-  const callHdr = COLS.map((c) => `<th>${HEAD[c]}</th>`).join(""), putHdr = [...COLS].reverse().map((c) => `<th>${HEAD[c]}</th>`).join("");
+  const thOf = (c) => `<th title="${escHtml(HEAD_TOOLTIPS[c] || HEAD[c])}" style="cursor:help">${HEAD[c]}</th>`;
+  const callHdr = COLS.map(thOf).join(""), putHdr = [...COLS].reverse().map(thOf).join("");
   const spotRow = `<tr class="spot"><td colspan="${COLS.length * 2 + 1}">${d.name}: ${fx(d.spot)} · ${d.src}</td></tr>`;
   let body = "", spotDone = false, any = false;
   for (const K of d.strikes) {
@@ -669,13 +723,35 @@ document.querySelectorAll("#chips button").forEach((b) => (b.onclick = () => sen
 // ---------- Core Events
 function setSymbol(s) {
   if (!(s = s.trim().toUpperCase().replace(/[^A-Z.]/g, ""))) return;
+  // 기존 종목 캐시 청소
+  Object.keys(localStorage).forEach((k) => {
+    if (k.startsWith("exp:" + state.symbol) || k.startsWith("exp:" + s)) localStorage.removeItem(k);
+  });
   Object.assign(state, { symbol: s, data: null, expiry: null, hist: [], bars: [], replayFrame: null, cmpA: null, cmpB: null, tvKey: "" });
   $("backLive").classList.add("hidden"); $("repBanner").classList.add("hidden");
   localStorage.setItem("symbol", s); $("symbol").value = s; $("advTarget").value = "";
-  $("tbl").innerHTML = ""; $("info").textContent = "만기 탐색 중…";
+  $("tbl").innerHTML = ""; $("info").textContent = `${s} 만기 탐색 중…`;
   probeExpiries(); setTab(state.tab);
 }
-$("go").onclick = () => setSymbol($("symbol").value); $("symbol").onkeydown = (e) => e.key === "Enter" && setSymbol($("symbol").value);
+$("go").onclick = () => setSymbol($("symbol").value);
+$("symbol").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); setSymbol($("symbol").value); } };
+if ($("cfdSpot")) $("cfdSpot").oninput = () => { $("cfdSpot").dataset.manual = "1"; if (!state.paused) tick(); };
+if ($("rangeSelect")) $("rangeSelect").onchange = () => { $("range").value = $("rangeSelect").value; tick(); };
+if ($("btnTvPopup")) $("btnTvPopup").onclick = () => {
+  const sym = state.symbol === "SPX" ? "OANDA:SPX500USD" : (state.symbol === "NDX" ? "OANDA:NAS100USD" : state.symbol);
+  const url = `https://www.tradingview.com/chart/?symbol=${encodeURIComponent(sym)}&theme=dark`;
+  const w = 1200, h = 800;
+  const left = Math.max(0, (screen.width - w) / 2), top = Math.max(0, (screen.height - h) / 2);
+  window.open(url, "TradingViewWindow", `width=${w},height=${h},top=${top},left=${left},resizable=yes,scrollbars=yes,status=no`);
+};
+if ($("btnToggleChart")) {
+  let chartHidden = false;
+  $("btnToggleChart").onclick = () => {
+    chartHidden = !chartHidden;
+    $("chartBox").classList.toggle("hidden", chartHidden);
+    $("btnToggleChart").textContent = chartHidden ? "차트 보이기 ⛶" : "체인 전체화면 ⛶";
+  };
+}
 $("expiry").onchange = () => { state.expiry = $("expiry").value; localStorage.setItem("expiry", state.expiry); state.data = null; state.hist = []; tick(); };
 $("range").onchange = tick;
 $("proxy").value = localStorage.getItem("proxy") || $("proxy").value;

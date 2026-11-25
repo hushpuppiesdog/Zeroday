@@ -35,13 +35,17 @@ DATA_DIR = os.path.join(DOCS_DIR, "data")
 DB_PATH = os.path.join(HERE, "history.db")
 
 FIELD_ALIASES = {
-    "bid": ("bid", "bid_price", "bidprice", "b"),
-    "ask": ("ask", "ask_price", "askprice", "a"),
-    "last": ("price", "last", "last_price", "lastprice", "close"),
-    "volume": ("volume", "vol"),
-    "oi": ("open_interest", "openinterest", "oi"),
-    "iv": ("implied_volatility", "impliedvolatility", "iv", "implied_vol", "impl_vol"),
-    "delta": ("delta",), "gamma": ("gamma",), "theta": ("theta",), "vega": ("vega",), "rho": ("rho",),
+    "bid": ("bid", "bid_price", "bidprice", "b", "bp"),
+    "ask": ("ask", "ask_price", "askprice", "a", "ap"),
+    "last": ("price", "last", "last_price", "lastprice", "close", "p"),
+    "volume": ("volume", "vol", "v"),
+    "oi": ("open_interest", "openinterest", "oi", "open_int"),
+    "iv": ("implied_volatility", "impliedvolatility", "iv", "implied_vol", "impl_vol", "volatility"),
+    "delta": ("delta", "d", "greeks_delta"),
+    "gamma": ("gamma", "g", "greeks_gamma"),
+    "theta": ("theta", "t", "greeks_theta"),
+    "vega": ("vega", "v_greeks", "greeks_vega"),
+    "rho": ("rho", "r", "greeks_rho"),
 }
 BAR_SPAN_SEC = {"S5": 5, "S15": 15, "M1": 60, "M5": 300, "M15": 900, "M30": 1800, "M60": 3600, "D": 86400}
 
@@ -261,9 +265,49 @@ def git_sync_archive(store, data_dir=DATA_DIR):
 
 
 # ------------------------------------------------------------------ providers
+US_MARKET_HOLIDAYS = {
+    # 2026 Holidays
+    "2026-01-01", "2026-01-19", "2026-02-16", "2026-04-03", "2026-05-25",
+    "2026-06-19", "2026-07-03", "2026-09-07", "2026-11-26", "2026-12-25",
+    # 2027 Holidays
+    "2027-01-01", "2027-01-18", "2027-02-15", "2027-03-26", "2027-05-31",
+    "2027-06-18", "2027-07-05", "2027-09-06", "2027-11-25", "2027-12-24"
+}
+
+
+def is_market_day(ymd_str):
+    try:
+        d = dt.datetime.strptime(ymd_str, "%Y-%m-%d").date()
+        if d.weekday() >= 5 or ymd_str in US_MARKET_HOLIDAYS:
+            return False
+        return True
+    except Exception:
+        return False
+
+
+def get_candidate_dates(symbol="SPX", count=15):
+    today = ny_now().date()
+    dates = []
+    is_daily = symbol in ("SPX", "SPXW", "SPY", "QQQ", "IWM")
+    for i in range(45):
+        day = today + dt.timedelta(days=i)
+        ymd = day.strftime("%Y-%m-%d")
+        if not is_market_day(ymd):
+            continue
+        if not is_daily and day.weekday() != 4 and i > 0:
+            continue
+        dates.append(ymd)
+        if len(dates) >= count:
+            break
+    return dates
+
+
 class WebullProvider:
     def __init__(self):
         try:
+            import logging
+            for log_name in ("webull", "webull.core.client", "webull.core.http", "urllib3"):
+                logging.getLogger(log_name).setLevel(logging.CRITICAL)
             from webull.core.client import ApiClient
             from webull.data.data_client import DataClient
         except ImportError:
@@ -273,54 +317,156 @@ class WebullProvider:
             sys.exit("Set WEBULL_APP_KEY and WEBULL_APP_SECRET in server/.env")
         region = os.environ.get("WEBULL_REGION", "us")
         client = ApiClient(key, secret, region)
+        # 콘솔에 Webull SDK 내부 에러/헤더 덤프가 도배되는 것 방지
+        client._stream_logger_set = True
         if os.environ.get("WEBULL_API_ENDPOINT"):
             client.add_endpoint(region, os.environ["WEBULL_API_ENDPOINT"])
         self.dc = DataClient(client)
         self.pool = ThreadPoolExecutor(max_workers=6)
 
+    def expirations(self, symbol):
+        try:
+            under = "SPY" if symbol in ("SPX", "SPXW") else symbol
+            res = self.dc.instrument.list_option_contracts(underlying_symbols=under, start_date=ny_ymd())
+            if res.status_code == 200:
+                items = extract_items(res.json())
+                exp_set = {it.get("expire_date") for it in items if it.get("expire_date")}
+                if exp_set:
+                    valid = sorted([d for d in exp_set if is_market_day(d)])
+                    if valid:
+                        return valid[:15]
+        except Exception:
+            pass
+        return get_candidate_dates(symbol)
+
     def _opt_batch(self, symbols):
-        res = self.dc.option_market_data.get_option_snapshot(symbols, "US_OPTION")
-        if res.status_code != 200:
-            raise RuntimeError(f"Webull {res.status_code}: {res.text[:300]}")
-        return res.json()
+        import time as _t
+        for attempt in range(2):
+            try:
+                res = self.dc.option_market_data.get_option_snapshot(symbols, "US_OPTION")
+                if res.status_code == 200:
+                    return res.json()
+                elif res.status_code == 429:
+                    _t.sleep(1.2 * (attempt + 1))
+                    continue
+                else:
+                    return {}
+            except Exception as e:
+                err_str = str(e)
+                if "417" in err_str or "INVALID_SYMBOL" in err_str or "400" in err_str:
+                    return {}
+                if attempt == 1:
+                    return {}
+                _t.sleep(0.8)
+        return {}
 
     def snapshots(self, symbols, raw=False):
-        payloads = list(self.pool.map(self._opt_batch, [symbols[i:i + 20] for i in range(0, len(symbols), 20)]))
+        import time as _t
+        payloads = []
+        batches = [symbols[i:i + 20] for i in range(0, len(symbols), 20)]
+        for i, b in enumerate(batches):
+            payloads.append(self._opt_batch(b))
+            if i < len(batches) - 1:
+                _t.sleep(0.35)  # Rate limit 방지
         if raw:
             return payloads
         return [normalize(i) for p in payloads for i in extract_items(p) if isinstance(i, dict)]
 
     def underlying(self, symbol):
+        # 1. 실시간 CFD 및 지수/주식 시세 우선 (Yahoo Finance 실시간)
+        try:
+            target = symbol
+            if symbol in ("SPX", "SPXW"):
+                target = "^SPX"
+            elif symbol in ("NDX", "NDXP"):
+                target = "^NDX"
+            elif symbol in ("RUT", "RUTW"):
+                target = "^RUT"
+            url = f"https://query1.finance.yahoo.com/v8/finance/chart/{target}?interval=1m&range=1d"
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=4) as res:
+                data = json.loads(res.read())
+                meta = data["chart"]["result"][0]["meta"]
+                px = meta.get("regularMarketPrice") or meta.get("chartPreviousClose")
+                if px:
+                    return round(float(px), 2)
+        except Exception:
+            pass
+
+        # 2. 위불 fallback
         last_err = None
-        for cat in ("US_ETF", "US_STOCK"):
-            try:
-                res = self.dc.market_data.get_snapshot(symbol, cat)
-                if res.status_code == 200:
-                    items = extract_items(res.json())
-                    if items and (px := normalize(items[0]).get("last")):
-                        return px
-            except Exception as e:  # noqa: BLE001
-                last_err = e
+        sym_list = [symbol]
+        if symbol == "SPX":
+            sym_list = ["SPX", "SPY"]
+        elif symbol == "NDX":
+            sym_list = ["NDX", "QQQ"]
+        elif symbol == "RUT":
+            sym_list = ["RUT", "IWM"]
+
+        for s in sym_list:
+            for cat in ("US_STOCK", "US_ETF"):
+                try:
+                    res = self.dc.market_data.get_snapshot(s, cat)
+                    if res.status_code == 200:
+                        items = extract_items(res.json())
+                        if items and (px := normalize(items[0]).get("last")):
+                            if symbol == "SPX" and s == "SPY":
+                                return round(px * 10.0, 2)
+                            elif symbol == "NDX" and s == "QQQ":
+                                return round(px * 40.0, 2)
+                            return px
+                except Exception as e:
+                    last_err = e
         raise RuntimeError(f"underlying price unavailable for {symbol}: {last_err}")
 
     def bars(self, symbol, timespan="M1", count=240):
-        span = timespan if timespan in BAR_SPAN_SEC else "M1"
-        last_err = None
-        targets = ((symbol, 1.0, "Webull"), ("SPY", 10.0, "SPY×10 추정")) if symbol == "SPX" else ((symbol, 1.0, "Webull"),)
-        for target, scale, src in targets:
-            for cat in ("US_ETF", "US_STOCK"):
-                try:
-                    res = self.dc.market_data.get_batch_history_bar([target], cat, span, count=str(count), real_time_required="Y")
-                    if res.status_code == 200 and (bars := norm_bars(res.json(), scale=scale)):
-                        return {"bars": bars, "source": src}
-                except Exception as e:  # noqa: BLE001
-                    last_err = e
-        raise RuntimeError(f"bars unavailable for {symbol}: {last_err}")
+        # 실시간 봉 데이터 (Yahoo Finance 연동 - 위불 stock bars 400 에러 방지)
+        try:
+            target = symbol
+            if symbol in ("SPX", "SPXW"):
+                target = "^SPX"
+            elif symbol in ("NDX", "NDXP"):
+                target = "^NDX"
+            elif symbol in ("RUT", "RUTW"):
+                target = "^RUT"
+            span_map = {"M1": ("1m", "1d"), "M5": ("5m", "1d"), "M15": ("15m", "5d"), "M60": ("60m", "1mo")}
+            ivl, rng = span_map.get(timespan, ("1m", "1d"))
+            url = f"https://query1.finance.yahoo.com/v8/finance/chart/{target}?interval={ivl}&range={rng}"
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=5) as res:
+                data = json.loads(res.read())
+                result = data["chart"]["result"][0]
+                ts_list = result["timestamp"]
+                quote = result["indicators"]["quote"][0]
+                bars = []
+                for i in range(len(ts_list)):
+                    c = quote["close"][i]
+                    if c is not None:
+                        o = quote["open"][i] or c
+                        h = quote["high"][i] or max(o, c)
+                        l = quote["low"][i] or min(o, c)
+                        v = quote["volume"][i] or 0
+                        bars.append({
+                            "time": int(ts_list[i]),
+                            "open": round(float(o), 2),
+                            "high": round(float(h), 2),
+                            "low": round(float(l), 2),
+                            "close": round(float(c), 2),
+                            "volume": int(v)
+                        })
+                if bars:
+                    return {"bars": bars[-count:] if count and len(bars) > count else bars, "source": "실시간 봉"}
+        except Exception:
+            pass
+        return {"bars": [], "source": "트레이딩뷰 차트 권장"}
 
 
 class MockProvider:
     def __init__(self):
         self.spot = {"SPX": 6000.0, "SPXW": 6000.0, "SPY": 600.0, "QQQ": 520.0}
+
+    def expirations(self, symbol):
+        return get_candidate_dates(symbol)
 
     def underlying(self, symbol):
         s = self.spot.get(symbol, 100.0) * (1 + random.gauss(0, 0.00012))
@@ -542,18 +688,26 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if u.path == "/api/health":
                 self._send(200, {"ok": True, "mock": isinstance(PROVIDER, MockProvider)})
+            elif u.path == "/api/expirations":
+                sym = q.get("symbol", "SPX")
+                exp = cached(("exp", sym), 180, lambda: PROVIDER.expirations(sym))
+                self._send(200, {"symbol": sym, "expirations": exp})
             elif u.path == "/api/underlying":
                 sym = q["symbol"]
                 self._send(200, {"symbol": sym, "price": cached(("u", sym), 0.8, lambda: PROVIDER.underlying(sym)), "ts": time.time()})
             elif u.path == "/api/snapshots":
                 syms = [s for s in q["symbols"].split(",") if s]
-                rows = cached(("s", tuple(syms)), 0.8, lambda: PROVIDER.snapshots(syms))
+                rows = cached(("s", tuple(syms)), 1.5, lambda: PROVIDER.snapshots(syms))
                 if "under" in q and "spot" in q and "expiry" in q:
                     STORE.record(q["under"], q["expiry"], num(q["spot"]), q.get("src", ""), rows)
                 self._send(200, {"rows": rows, "ts": time.time(), "recCount": STORE.count_today(q["under"], ny_ymd()) if "under" in q else None})
             elif u.path == "/api/bars":
                 sym, span, cnt = q["symbol"], q.get("timespan", "M1"), int(q.get("count", 240))
-                self._send(200, {"symbol": sym, "timespan": span, **cached(("b", sym, span, cnt), 5.0, lambda: PROVIDER.bars(sym, span, cnt))})
+                try:
+                    res_bars = cached(("b", sym, span, cnt), 5.0, lambda: PROVIDER.bars(sym, span, cnt))
+                    self._send(200, {"symbol": sym, "timespan": span, **res_bars})
+                except Exception as bar_err:
+                    self._send(200, {"symbol": sym, "timespan": span, "bars": [], "source": "대기중 (트뷰 차트 이용 권장)"})
             elif u.path == "/api/history/dates":
                 self._send(200, {"dates": STORE.dates(q["symbol"])})
             elif u.path == "/api/history":

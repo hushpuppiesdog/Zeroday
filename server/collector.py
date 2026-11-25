@@ -89,9 +89,14 @@ def generate_day_frames(symbol="SPX", ymd=None):
         else:
             exp = provider.expirations(symbol)
             exp0 = exp[0] if exp else ymd
-            snaps = provider.chain_snapshots(symbol, exp0, range_pct=0.03)
-            if snaps.get("chain"):
-                store.append(symbol, snaps.get("spot", 0), snaps["chain"], ymd)
+            spot = provider.underlying(symbol)
+            cfg = {"SPX": 5, "SPY": 1, "QQQ": 1}.get(symbol, 5)
+            root = "SPXW" if symbol == "SPX" else symbol
+            atm = round(spot / cfg) * cfg
+            syms = [f"{root}{exp0.replace('-', '')[2:]}{cp}{int((atm + i * cfg) * 1000):08d}" for i in range(-15, 16) for cp in ("C", "P")]
+            rows = provider.snapshots(syms)
+            if rows:
+                store.record(symbol, exp0, spot, "collector", rows, ymd=ymd, min_interval=0)
 
         frames = store.all_frames(symbol, ymd)
         if frames:

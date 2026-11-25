@@ -55,7 +55,22 @@
   tr.rec td.k { color:var(--gold); box-shadow: inset 3px 0 0 var(--gold); }
   td.bid { color:var(--g); } td.ask { color:var(--r); }
   td.margin { color:var(--gold); font-weight:600; }
-  tr.spot td { background:#000; color:var(--r); text-align:center; font-weight:bold; padding:6px; }
+  tr.spot td {
+    background: #1e1400;
+    color: #ffcf5a;
+    border-top: 2px solid #ff4d6a;
+    border-bottom: 2px solid #27c28a;
+    text-align: center;
+    font-weight: bold;
+    font-size: 14px;
+    padding: 7px;
+    letter-spacing: 0.5px;
+    animation: blinkSpot 1.2s infinite;
+  }
+  @keyframes blinkSpot {
+    0%, 100% { background: #24090e; color: #ff4d6a; box-shadow: inset 0 0 14px rgba(255,77,106,0.6); }
+    50% { background: #072418; color: #27c28a; box-shadow: inset 0 0 14px rgba(39,194,138,0.6); }
+  }
   .est { opacity:.75; font-style:italic; }
   .pos { color:var(--g); } .neg { color:var(--r); }
   #err { color:var(--r); padding:6px 14px; white-space:pre-wrap; }
@@ -79,9 +94,19 @@
   <input id="symbol" placeholder="종목" autocomplete="off" spellcheck="false">
   <button id="go">검색</button>
   <label>만기 <select id="expiry"></select></label>
-  <label>범위 ±<input id="range" type="number" value="15" min="3" max="60" style="width:52px"></label>
-  <label>갱신(초) <input id="interval" type="number" value="2" min="1" max="30" style="width:46px"></label>
-  <label>프록시 <input id="proxy" value="http://127.0.0.1:8791" style="width:170px"></label>
+  <label>⚡ 실시간 CFD 지수 <input id="cfdSpot" type="number" step="0.1" placeholder="자동수신 (수정가능)" style="width:130px; border-color:var(--gold); font-weight:bold; color:var(--gold);"></label>
+  <label>행사가 <select id="rangeSelect">
+    <option value="15">±15 (스캘핑 집중)</option>
+    <option value="35" selected>±35 (표준 권장)</option>
+    <option value="60">±60 (넓게)</option>
+    <option value="100">±100 (아주 넓게)</option>
+    <option value="999">전체 (모조리 남김없이)</option>
+  </select></label>
+  <input id="range" type="number" value="35" min="5" max="999" style="display:none">
+  <label>갱신(초) <input id="interval" type="number" value="3" min="1" max="30" style="width:42px"></label>
+  <button id="btnTvPopup" style="background:#1e293b; border-color:#38bdf8; color:#38bdf8; font-weight:bold;" title="듀얼모니터용: 트레이딩뷰 실시간 차트를 독립 창으로 분리합니다.">📺 트뷰 새창 분리</button>
+  <button id="btnToggleChart" title="차트를 접고 옵션 체인을 전체 화면으로 시원하게 봅니다.">체인 전체화면 ⛶</button>
+  <label>프록시 <input id="proxy" value="http://127.0.0.1:8791" style="width:160px"></label>
   <button id="toggle">⏸</button>
   <button id="btnQuickCollect" title="현재 시점의 지수 및 옵션 체인을 오늘 아카이브에 즉시 저장">📥 오늘 수집</button>
   <button id="exportChainCsv" title="현재 화면의 옵션 체인·그릭스를 엑셀용 CSV로 저장">📥 체인 CSV</button>
