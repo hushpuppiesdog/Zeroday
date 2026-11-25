@@ -497,6 +497,9 @@ class MockProvider:
                 "last": round(px, 2), "volume": random.randint(200, 9000), "oi": random.randint(200, 6000)}
 
     def snapshots(self, symbols, raw=False):
+        # 미장 개장 시뮬레이션: 호출될 때마다 실시간 옵션 호가 변동
+        for k in self.spot:
+            self.spot[k] = round(self.spot[k] * (1 + random.gauss(0, 0.00012)), 2)
         return [self._option_row(sym, None) for sym in symbols]
 
     def bars(self, symbol, timespan="M1", count=180):
@@ -727,7 +730,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {"symbol": sym, "price": cached(("u", sym), 0.8, lambda: PROVIDER.underlying(sym)), "ts": time.time()})
             elif u.path == "/api/snapshots":
                 syms = [s for s in q["symbols"].split(",") if s]
-                rows = cached(("s", tuple(syms)), 1.5, lambda: PROVIDER.snapshots(syms))
+                rows = cached(("s", tuple(syms)), 0.5, lambda: PROVIDER.snapshots(syms))
                 rec_done = False
                 if q.get("record") == "1" and "under" in q and "spot" in q and "expiry" in q:
                     STORE.record(q["under"], q["expiry"], num(q["spot"]), q.get("src", ""), rows)

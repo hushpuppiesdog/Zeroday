@@ -116,7 +116,8 @@ function probItm(cp, S, K, date, iv, nowMs = nyNow()) {
 
 // ---------- API & Spot
 async function api(path, opts) {
-  const base = location.port === "8791" ? "" : $("proxy").value.replace(/\/$/, "");
+  const isLocalServer = location.protocol.startsWith("http") && (location.hostname === "127.0.0.1" || location.hostname === "localhost");
+  const base = isLocalServer ? "" : $("proxy").value.replace(/\/$/, "");
   const r = await fetch(base + path, opts);
   const j = await r.json();
   if (!r.ok) throw new Error(j.error || r.statusText);
@@ -210,7 +211,8 @@ async function tick(forceRecord = false) {
 
     const got = await getSpot(name, date);
     if (!got) throw new Error(`${name} 현물가를 못 가져옴 (종목명 확인, 또는 옵션 시세 없음)`);
-    const { spot, src } = got, cfg = cfgOf(name, spot), atm = Math.round(spot / cfg.step) * cfg.step, strikes = [];
+    let { spot, src } = got;
+    const cfg = cfgOf(name, spot), atm = Math.round(spot / cfg.step) * cfg.step, strikes = [];
     for (let i = -targetHalf; i <= targetHalf; i++) strikes.push(atm + i * cfg.step);
     const syms = strikes.flatMap((k) => [occ(cfg.root, date, "C", k), occ(cfg.root, date, "P", k)]);
 
@@ -222,6 +224,24 @@ async function tick(forceRecord = false) {
 
     const newRows = Object.fromEntries(res.rows.filter((r) => r.symbol).map((r) => [r.symbol, r]));
     if (name === state.symbol && date === state.expiry) {
+      // 미장 개장 시 / 위불 실시간 옵션 체인 호가 도착 시:
+      // 새로 도착한 Webull 옵션 체인의 ATM 콜/풋 실시간 호가로 실시간 지수 패리티(C - P + K) 즉시 재산출!
+      const userCfd = parseFloat($("cfdSpot")?.value);
+      if (!(isFinite(userCfd) && userCfd > 0)) {
+        const cLive = newRows[occ(cfg.root, date, "C", atm)];
+        const pLive = newRows[occ(cfg.root, date, "P", atm)];
+        if (cLive?.bid != null && cLive?.ask != null && pLive?.bid != null && pLive?.ask != null) {
+          const midC = (cLive.bid + cLive.ask) / 2;
+          const midP = (pLive.bid + pLive.ask) / 2;
+          const liveSpot = Math.round((atm + (midC - midP)) * 100) / 100;
+          if (Math.abs(liveSpot - spot) < cfg.step * 10) {
+            spot = liveSpot;
+            src = "위불 실시간 옵션 체인 (C−P+K)";
+            state.lastSpot[name] = spot;
+          }
+        }
+      }
+
       const mergedRows = Object.assign({}, state.data?.rows || {}, newRows);
       state.data = { name, date, root: cfg.root, spot, src, strikes, rows: mergedRows, atm };
       pushHistory(state.data);
