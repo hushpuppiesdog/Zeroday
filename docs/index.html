@@ -45,6 +45,7 @@
 
   #wrap { overflow:auto; max-height:calc(100vh - 110px); }
   table { border-collapse:collapse; width:100%; min-width:1400px; font-variant-numeric:tabular-nums; }
+  table.mode-single { min-width:100% !important; }
   th,td { padding:4px 8px; text-align:right; border-bottom:1px solid #1a1e26; white-space:nowrap; }
   thead th { color:var(--mut); font-weight:normal; position:sticky; top:0; background:var(--panel); z-index:2; }
   td.c { background:var(--call); } td.p { background:var(--put); }
@@ -73,6 +74,29 @@
   }
   .est { opacity:.75; font-style:italic; }
   .pos { color:var(--g); } .neg { color:var(--r); }
+
+  /* 반응형 및 모바일 최적화 */
+  .view-selector { display:inline-flex; gap:2px; background:#0b0d11; padding:2px; border-radius:4px; border:1px solid var(--line); }
+  .view-selector button { border:none; padding:3px 8px; font-size:12px; border-radius:3px; background:transparent; }
+  .view-selector button.on { background:var(--acc); color:#fff; font-weight:bold; }
+
+  @media (max-width: 900px) {
+    header { padding:6px 10px; gap:6px; font-size:12px; }
+    #symbol { width:80px; font-size:14px; }
+    .card { margin:8px; padding:8px; }
+    #info { padding:6px 10px; gap:8px; font-size:12px; }
+    .chart-area { height:200px; }
+    #tvBox { height:280px; }
+    .hide-mobile { display:none !important; }
+    table { font-size:12px; }
+    th, td { padding: 4px 6px; }
+    #chat { width:calc(100vw - 20px); right:10px; bottom:60px; height:70vh; }
+  }
+  @media (max-width: 600px) {
+    header label span { display:none; }
+    #cfdSpot { width:90px !important; }
+    table { min-width: 100% !important; }
+  }
   #err { color:var(--r); padding:6px 14px; white-space:pre-wrap; }
   .note { color:var(--mut); padding:6px 14px 70px; font-size:12px; }
 
@@ -94,7 +118,12 @@
   <input id="symbol" placeholder="종목" autocomplete="off" spellcheck="false">
   <button id="go">검색</button>
   <label>만기 <select id="expiry"></select></label>
-  <label>⚡ 실시간 CFD 지수 <input id="cfdSpot" type="number" step="0.1" placeholder="자동수신 (수정가능)" style="width:130px; border-color:var(--gold); font-weight:bold; color:var(--gold);"></label>
+  <div class="view-selector" title="모바일 및 PC 최적화 뷰 전환">
+    <button id="btnViewAll" class="on" type="button">양방향</button>
+    <button id="btnViewCall" type="button">📈 콜</button>
+    <button id="btnViewPut" type="button">📉 풋</button>
+  </div>
+  <label>⚡ <span>실시간 CFD</span> <input id="cfdSpot" type="number" step="0.1" placeholder="자동수신 (수정가능)" style="width:130px; border-color:var(--gold); font-weight:bold; color:var(--gold);"></label>
   <label>행사가 <select id="rangeSelect">
     <option value="15">±15 (스캘핑 집중)</option>
     <option value="35" selected>±35 (표준 권장)</option>

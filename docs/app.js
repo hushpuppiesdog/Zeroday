@@ -15,6 +15,7 @@ const state = {
   repDates: [], repPoints: [], repIdx: -1, replayFrame: null,
   repChart: null, repSeries: null, cmpA: null, cmpB: null,
   repMode: "local", archiveFrames: null,
+  loadStage: 1, viewMode: localStorage.getItem("viewMode") || (window.innerWidth < 900 ? "call" : "all"),
 };
 
 const cfgOf = (name, spot) => {
@@ -193,25 +194,45 @@ async function tick() {
   const name = state.symbol, date = state.expiry;
   $("err").textContent = "";
   try {
-    let half = +$("range").value || 35;
+    let targetHalf = +$("range").value || 35;
+    if (targetHalf >= 900) targetHalf = name === "SPX" ? 80 : 50;
+
+    // 점진적 초고속 로딩:
+    // Stage 1 (즉시 표시): ATM ±4개 (총 9개 행사가, 콜/풋 18개 심볼 -> 0.2초 초고속 즉시 렌더링!)
+    // Stage 2 (핵심 확장): ATM ±10개 (총 21개 행사가 -> 0.5초 뒤 확장)
+    // Stage 3 (전체 확장): 사용자가 지정한 전체 범위 (스르륵 채움)
+    let half = targetHalf;
+    if (state.loadStage === 1) half = Math.min(4, targetHalf);
+    else if (state.loadStage === 2) half = Math.min(10, targetHalf);
+
     const got = await getSpot(name, date);
     if (!got) throw new Error(`${name} 현물가를 못 가져옴 (종목명 확인, 또는 옵션 시세 없음)`);
     const { spot, src } = got, cfg = cfgOf(name, spot), atm = Math.round(spot / cfg.step) * cfg.step, strikes = [];
-    if (half >= 900) {
-      // 전체 행사가 (모조리 남김없이)
-      half = name === "SPX" ? 80 : 50;
-    }
     for (let i = -half; i <= half; i++) strikes.push(atm + i * cfg.step);
     const syms = strikes.flatMap((k) => [occ(cfg.root, date, "C", k), occ(cfg.root, date, "P", k)]);
     const res = await api("/api/snapshots?" + new URLSearchParams({ symbols: syms.join(","), under: name, expiry: date, spot: String(spot), src }));
-    const rows = Object.fromEntries(res.rows.filter((r) => r.symbol).map((r) => [r.symbol, r]));
+    const newRows = Object.fromEntries(res.rows.filter((r) => r.symbol).map((r) => [r.symbol, r]));
     if (name === state.symbol && date === state.expiry) {
-      state.data = { name, date, root: cfg.root, spot, src, strikes, rows, atm };
+      const mergedRows = Object.assign({}, state.data?.rows || {}, newRows);
+      state.data = { name, date, root: cfg.root, spot, src, strikes, rows: mergedRows, atm };
       pushHistory(state.data);
       updateLiveBar(spot);
     }
     if (res.recCount != null) $("recBadge").textContent = `● 녹화 ${res.recCount}건`;
-    if (!state.replayFrame) { $("status").textContent = "● 실시간 " + new Date().toLocaleTimeString(); $("status").className = "ok"; }
+    if (!state.replayFrame) {
+      const stageText = state.loadStage === 1 ? " (5개 즉시 로딩)" : (state.loadStage === 2 ? " (10개 확장…)" : "");
+      $("status").textContent = "● 실시간 " + new Date().toLocaleTimeString() + stageText;
+      $("status").className = "ok";
+    }
+
+    // 다음 단계로 자동 확장
+    if (state.loadStage === 1) {
+      state.loadStage = 2;
+      setTimeout(tick, 80);
+    } else if (state.loadStage === 2) {
+      state.loadStage = 3;
+      if (half < targetHalf) setTimeout(tick, 120);
+    }
   } catch (e) {
     if (!state.replayFrame) { $("status").textContent = "● 오류"; $("status").className = "err"; }
     $("err").textContent = String(e.message || e) + "\n(로컬 프록시 실행 중? START_MOCK.bat / START_WEBULL.bat)";
@@ -270,9 +291,12 @@ function leg(cp, d, K, T) {
     margin: row.ask != null ? row.ask * MULT : null,
   };
 }
+const HIDE_MOBILE_COLS = new Set(["otmp", "turn", "vol", "vega", "mid"]);
+
 function cell(L, col, side) {
   const tip = escHtml(HEAD_TOOLTIPS[col] || "");
-  const t = (cls, txt) => `<td class="${side} ${cls}" title="${tip}">${txt}</td>`;
+  const hide = HIDE_MOBILE_COLS.has(col) ? "hide-mobile" : "";
+  const t = (cls, txt) => `<td class="${side} ${cls} ${hide}" title="${tip}">${txt}</td>`;
   switch (col) {
     case "itmp": return t("est", L.itm != null ? fx(L.itm * 100) + "%" : "–");
     case "otmp": return t("est", L.itm != null ? fx((1 - L.itm) * 100) + "%" : "–");
@@ -350,21 +374,49 @@ function render() {
   for (const K of d.strikes) legMap[K] = { C: leg("C", d, K, T), P: leg("P", d, K, T) };
   renderAdvisor(d, T, legMap);
 
-  const thOf = (c) => `<th title="${escHtml(HEAD_TOOLTIPS[c] || HEAD[c])}" style="cursor:help">${HEAD[c]}</th>`;
+  const mode = state.viewMode || "all";
+  $("tbl").className = mode === "all" ? "" : "mode-single";
+  const btnAll = $("btnViewAll"), btnCall = $("btnViewCall"), btnPut = $("btnViewPut");
+  if (btnAll) btnAll.className = mode === "all" ? "on" : "";
+  if (btnCall) btnCall.className = mode === "call" ? "on" : "";
+  if (btnPut) btnPut.className = mode === "put" ? "on" : "";
+
+  const thOf = (c) => `<th class="${HIDE_MOBILE_COLS.has(c) ? 'hide-mobile' : ''}" title="${escHtml(HEAD_TOOLTIPS[c] || HEAD[c])}" style="cursor:help">${HEAD[c]}</th>`;
   const callHdr = COLS.map(thOf).join(""), putHdr = [...COLS].reverse().map(thOf).join("");
-  const spotRow = `<tr class="spot"><td colspan="${COLS.length * 2 + 1}">${d.name}: ${fx(d.spot)} · ${d.src}</td></tr>`;
+
+  let theadHtml = "", spotColspan = 1;
+  if (mode === "all") {
+    spotColspan = COLS.length * 2 + 1;
+    theadHtml = `<tr><th colspan="${COLS.length}" style="text-align:center">콜 (CALL)</th><th>행사가</th><th colspan="${COLS.length}" style="text-align:center">풋 (PUT)</th></tr><tr>${callHdr}<th>행사가</th>${putHdr}</tr>`;
+  } else if (mode === "call") {
+    spotColspan = COLS.length + 1;
+    theadHtml = `<tr><th>행사가</th><th colspan="${COLS.length}" style="text-align:center">콜 (CALL) 전용 뷰</th></tr><tr><th>행사가</th>${callHdr}</tr>`;
+  } else {
+    spotColspan = COLS.length + 1;
+    theadHtml = `<tr><th>행사가</th><th colspan="${COLS.length}" style="text-align:center">풋 (PUT) 전용 뷰</th></tr><tr><th>행사가</th>${putHdr}</tr>`;
+  }
+
+  const spotRow = `<tr class="spot"><td colspan="${spotColspan}">${d.name}: ${fx(d.spot)} · ${d.src}</td></tr>`;
   let body = "", spotDone = false, any = false;
   for (const K of d.strikes) {
     if (!spotDone && K > d.spot) { body += spotRow; spotDone = true; }
     const { C, P } = legMap[K];
     if (C.row.symbol || P.row.symbol) any = true;
     const cls = (K === d.atm ? "atm " : "") + (K < d.spot ? "itm-c " : "itm-p ") + (state.recs.has(K) ? "rec" : "");
-    body += `<tr class="${cls}">${COLS.map((c) => cell(C, c, "c")).join("")}<td class="k" data-k="${K}" title="클릭하면 비교 행사가로 선택">${state.recs.has(K) ? "★ " : ""}${K}</td>${[...COLS].reverse().map((c) => cell(P, c, "p")).join("")}</tr>`;
+    const strikeTd = `<td class="k" data-k="${K}" title="클릭하면 비교 행사가로 선택">${state.recs.has(K) ? "★ " : ""}${K}</td>`;
+
+    if (mode === "all") {
+      body += `<tr class="${cls}">${COLS.map((c) => cell(C, c, "c")).join("")}${strikeTd}${[...COLS].reverse().map((c) => cell(P, c, "p")).join("")}</tr>`;
+    } else if (mode === "call") {
+      body += `<tr class="${cls}">${strikeTd}${COLS.map((c) => cell(C, c, "c")).join("")}</tr>`;
+    } else {
+      body += `<tr class="${cls}">${strikeTd}${[...COLS].reverse().map((c) => cell(P, c, "p")).join("")}</tr>`;
+    }
   }
   if (!spotDone) body += spotRow;
-  $("tbl").innerHTML = `<thead><tr><th colspan="${COLS.length}" style="text-align:center">콜 (CALL)</th><th>행사가</th><th colspan="${COLS.length}" style="text-align:center">풋 (PUT)</th></tr><tr>${callHdr}<th>행사가</th>${putHdr}</tr></thead><tbody>${body}</tbody>`;
+  $("tbl").innerHTML = `<thead>${theadHtml}</thead><tbody>${body}</tbody>`;
   $("info").innerHTML = `<span><b>${d.name}</b> ${fx(d.spot)} <small>(${d.src})</small></span><span>만기 <b>${dayLabel(d.date)}</b></span><span>잔여 <b>${fx(T * 365 * 24, 1)}h</b></span><span>OCC 루트 <b>${d.root}</b></span>${any ? "" : '<span style="color:var(--r)">이 만기에 옵션 데이터 없음</span>'}`;
-  $("note").innerHTML = "필요금액(매수) = 매도호가 × 100. ★ = 어드바이저 추천 행사가. 행사가를 클릭하면 리플레이 비교 대상으로 지정됩니다. 기울임 = Black-Scholes 추정치. ITM% = Webull 방식(N(d2), 0D=1/365년).";
+  $("note").innerHTML = "필요금액(매수) = 매도호가 × 100. ★ = 어드바이저 추천 행사가. 행사가를 클릭하면 리플레이 비교 대상으로 지정됩니다. 모바일에서는 [콜/풋] 단일 뷰로 가로 스크롤 없이 편하게 보실 수 있습니다.";
 }
 
 // ---------- Charts
@@ -727,7 +779,7 @@ function setSymbol(s) {
   Object.keys(localStorage).forEach((k) => {
     if (k.startsWith("exp:" + state.symbol) || k.startsWith("exp:" + s)) localStorage.removeItem(k);
   });
-  Object.assign(state, { symbol: s, data: null, expiry: null, hist: [], bars: [], replayFrame: null, cmpA: null, cmpB: null, tvKey: "" });
+  Object.assign(state, { symbol: s, data: null, expiry: null, hist: [], bars: [], replayFrame: null, cmpA: null, cmpB: null, tvKey: "", loadStage: 1 });
   $("backLive").classList.add("hidden"); $("repBanner").classList.add("hidden");
   localStorage.setItem("symbol", s); $("symbol").value = s; $("advTarget").value = "";
   $("tbl").innerHTML = ""; $("info").textContent = `${s} 만기 탐색 중…`;
@@ -735,8 +787,18 @@ function setSymbol(s) {
 }
 $("go").onclick = () => setSymbol($("symbol").value);
 $("symbol").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); setSymbol($("symbol").value); } };
+
+const setViewMode = (m) => {
+  state.viewMode = m;
+  localStorage.setItem("viewMode", m);
+  render();
+};
+if ($("btnViewAll")) $("btnViewAll").onclick = () => setViewMode("all");
+if ($("btnViewCall")) $("btnViewCall").onclick = () => setViewMode("call");
+if ($("btnViewPut")) $("btnViewPut").onclick = () => setViewMode("put");
+
 if ($("cfdSpot")) $("cfdSpot").oninput = () => { $("cfdSpot").dataset.manual = "1"; if (!state.paused) tick(); };
-if ($("rangeSelect")) $("rangeSelect").onchange = () => { $("range").value = $("rangeSelect").value; tick(); };
+if ($("rangeSelect")) $("rangeSelect").onchange = () => { $("range").value = $("rangeSelect").value; state.loadStage = 1; tick(); };
 if ($("btnTvPopup")) $("btnTvPopup").onclick = () => {
   const sym = state.symbol === "SPX" ? "OANDA:SPX500USD" : (state.symbol === "NDX" ? "OANDA:NAS100USD" : state.symbol);
   const url = `https://www.tradingview.com/chart/?symbol=${encodeURIComponent(sym)}&theme=dark`;
@@ -752,7 +814,7 @@ if ($("btnToggleChart")) {
     $("btnToggleChart").textContent = chartHidden ? "차트 보이기 ⛶" : "체인 전체화면 ⛶";
   };
 }
-$("expiry").onchange = () => { state.expiry = $("expiry").value; localStorage.setItem("expiry", state.expiry); state.data = null; state.hist = []; tick(); };
+$("expiry").onchange = () => { state.expiry = $("expiry").value; state.loadStage = 1; localStorage.setItem("expiry", state.expiry); state.data = null; state.hist = []; tick(); };
 $("range").onchange = tick;
 $("proxy").value = localStorage.getItem("proxy") || $("proxy").value;
 $("proxy").onchange = () => { localStorage.setItem("proxy", $("proxy").value); setSymbol(state.symbol); };
