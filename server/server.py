@@ -180,6 +180,19 @@ class HistoryStore:
             r = self.conn.execute("SELECT COUNT(*) FROM frames WHERE symbol=? AND ymd=?", (symbol, ymd)).fetchone()
             return r[0] if r else 0
 
+    def clear(self, symbol=None, ymd=None):
+        with self.lock:
+            if symbol and ymd:
+                cur = self.conn.execute("DELETE FROM frames WHERE symbol=? AND ymd=?", (symbol, ymd))
+            elif symbol:
+                cur = self.conn.execute("DELETE FROM frames WHERE symbol=?", (symbol,))
+            else:
+                cur = self.conn.execute("DELETE FROM frames")
+            self.conn.commit()
+            deleted = cur.rowcount
+            self.conn.execute("VACUUM")
+            return deleted
+
     def dates(self, symbol):
         with self.lock:
             cur = self.conn.execute(
@@ -683,6 +696,11 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path == "/api/archive/pull":
                 proc = subprocess.run(["git", "-C", REPO_ROOT, "pull", "origin", "main"], capture_output=True, text=True)
                 self._send(200, {"ok": proc.returncode == 0, "output": proc.stdout or proc.stderr})
+            elif u.path == "/api/history/clear":
+                sym = body.get("symbol")
+                ymd = body.get("ymd")
+                deleted = STORE.clear(sym, ymd)
+                self._send(200, {"ok": True, "deleted": deleted})
             elif u.path == "/api/open-data-dir":
                 open_folder(DATA_DIR)
                 self._send(200, {"dir": DATA_DIR})
@@ -712,9 +730,12 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path == "/api/snapshots":
                 syms = [s for s in q["symbols"].split(",") if s]
                 rows = cached(("s", tuple(syms)), 1.5, lambda: PROVIDER.snapshots(syms))
-                if "under" in q and "spot" in q and "expiry" in q:
+                rec_done = False
+                if q.get("record") == "1" and "under" in q and "spot" in q and "expiry" in q:
                     STORE.record(q["under"], q["expiry"], num(q["spot"]), q.get("src", ""), rows)
-                self._send(200, {"rows": rows, "ts": time.time(), "recCount": STORE.count_today(q["under"], ny_ymd()) if "under" in q else None})
+                    rec_done = True
+                rec_cnt = STORE.count_today(q["under"], ny_ymd()) if ("under" in q and rec_done) else None
+                self._send(200, {"rows": rows, "ts": time.time(), "recCount": rec_cnt, "recorded": rec_done})
             elif u.path == "/api/bars":
                 sym, span, cnt = q["symbol"], q.get("timespan", "M1"), int(q.get("count", 240))
                 try:

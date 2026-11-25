@@ -16,6 +16,7 @@ const state = {
   repChart: null, repSeries: null, cmpA: null, cmpB: null,
   repMode: "local", archiveFrames: null,
   loadStage: 1, viewMode: localStorage.getItem("viewMode") || (window.innerWidth < 900 ? "call" : "all"),
+  recording: false, lastRecTime: 0,
 };
 
 const cfgOf = (name, spot) => {
@@ -188,7 +189,7 @@ function fillExpiry(dates) {
   tick();
 }
 
-async function tick() {
+async function tick(forceRecord = false) {
   if (state.busy || !state.expiry || document.hidden) return;
   state.busy = true;
   const name = state.symbol, date = state.expiry;
@@ -210,7 +211,13 @@ async function tick() {
     const { spot, src } = got, cfg = cfgOf(name, spot), atm = Math.round(spot / cfg.step) * cfg.step, strikes = [];
     for (let i = -half; i <= half; i++) strikes.push(atm + i * cfg.step);
     const syms = strikes.flatMap((k) => [occ(cfg.root, date, "C", k), occ(cfg.root, date, "P", k)]);
-    const res = await api("/api/snapshots?" + new URLSearchParams({ symbols: syms.join(","), under: name, expiry: date, spot: String(spot), src }));
+
+    // 수동 제어 녹화: 기본은 0 (녹화 안 함으로 초고속 유지), 사용자가 캡처하거나 녹화 켰을 때만 15초 주기로 기록!
+    const doRecord = forceRecord || (state.recording && (Date.now() - state.lastRecTime >= 15000));
+    const params = new URLSearchParams({ symbols: syms.join(","), under: name, expiry: date, spot: String(spot), src, record: doRecord ? "1" : "0" });
+    const res = await api("/api/snapshots?" + params);
+    if (doRecord) state.lastRecTime = Date.now();
+
     const newRows = Object.fromEntries(res.rows.filter((r) => r.symbol).map((r) => [r.symbol, r]));
     if (name === state.symbol && date === state.expiry) {
       const mergedRows = Object.assign({}, state.data?.rows || {}, newRows);
@@ -218,7 +225,12 @@ async function tick() {
       pushHistory(state.data);
       updateLiveBar(spot);
     }
-    if (res.recCount != null) $("recBadge").textContent = `● 녹화 ${res.recCount}건`;
+    if (res.recCount != null) {
+      $("recBadge").textContent = `● 오늘 녹화 ${res.recCount}건`;
+    } else if (!state.recording) {
+      $("recBadge").textContent = "⚪ 실시간 전용 (녹화 OFF · 초고속)";
+    }
+
     if (!state.replayFrame) {
       const stageText = state.loadStage === 1 ? " (5개 즉시 로딩)" : (state.loadStage === 2 ? " (10개 확장…)" : "");
       $("status").textContent = "● 실시간 " + new Date().toLocaleTimeString() + stageText;
@@ -228,10 +240,10 @@ async function tick() {
     // 다음 단계로 부드럽게 자동 확장 (네트워크 혼잡 방지)
     if (state.loadStage === 1) {
       state.loadStage = 2;
-      setTimeout(tick, 250);
+      setTimeout(() => tick(false), 250);
     } else if (state.loadStage === 2) {
       state.loadStage = 3;
-      if (half < targetHalf) setTimeout(tick, 350);
+      if (half < targetHalf) setTimeout(() => tick(false), 350);
     }
   } catch (e) {
     if (!state.replayFrame) { $("status").textContent = "● 오류"; $("status").className = "err"; }
@@ -825,6 +837,49 @@ $("dirUp").onclick = () => setDir("up"); $("dirDown").onclick = () => setDir("do
 ["advHold", "advTarget", "advWant"].forEach((id) => ($(id).oninput = render));
 function schedule() { clearInterval(state.timer); if (!state.paused) state.timer = setInterval(tick, Math.max(1, +$("interval").value) * 1000); }
 
+function updateRecUI() {
+  const b = $("btnRecToggle");
+  if (!b) return;
+  if (state.recording) {
+    b.textContent = "🔴 녹화 ON (15초)";
+    b.style.borderColor = "var(--r)";
+    b.style.color = "#f87171";
+    b.style.background = "#2b0d12";
+    $("recBadge").textContent = "● 녹화 실행 중 (15초 주기)";
+  } else {
+    b.textContent = "⚪ 녹화 OFF";
+    b.style.borderColor = "#4b5563";
+    b.style.color = "#9ca3af";
+    b.style.background = "transparent";
+    $("recBadge").textContent = "⚪ 실시간 전용 (녹화 OFF · 초고속)";
+  }
+}
+if ($("btnRecToggle")) {
+  $("btnRecToggle").onclick = () => {
+    state.recording = !state.recording;
+    updateRecUI();
+    if (state.recording) tick(true);
+  };
+}
+if ($("btnSnapPoint")) {
+  $("btnSnapPoint").onclick = async () => {
+    $("status").textContent = "📸 현재 시점 캡처 중…";
+    await tick(true);
+    $("status").textContent = `📸 스냅샷 1건 기록 완료 (${new Date().toLocaleTimeString()})`;
+  };
+}
+if ($("btnClearDb")) {
+  $("btnClearDb").onclick = async () => {
+    if (!confirm("임시 녹화 DB(history.db)를 비우고 용량을 정리하시겠습니까?\n(프로그램 속도가 빨라지며, 정적 아카이브 docs/data/ 는 안전하게 보존됩니다.)")) return;
+    try {
+      const r = await api("/api/history/clear", { method: "POST", body: "{}" });
+      alert(`✅ 임시 녹화 DB 정리 완료! (삭제된 프레임: ${r.deleted}건)`);
+      loadReplayDates();
+    } catch (e) { alert("⚠️ 정리 오류: " + (e.message || e)); }
+  };
+}
+
 $("symbol").value = state.symbol;
+updateRecUI();
 document.addEventListener("visibilitychange", () => !document.hidden && tick());
 probeExpiries(); loadLiveBars(); renderTV(); loadReplayDates(); schedule();
