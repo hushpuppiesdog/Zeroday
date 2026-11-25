@@ -152,10 +152,16 @@ async function getSpot(name, date) {
 
   const sp = SPECIAL[name], cfg0 = cfgOf(name, state.lastSpot[name]);
   let seed = state.lastSpot[name];
+  if (!seed) {
+    try {
+      const uRes = await api("/api/underlying?symbol=" + encodeURIComponent(name));
+      if (uRes && uRes.price && isFinite(uRes.price)) seed = uRes.price;
+    } catch (e) { /* ignore */ }
+  }
   if (!seed && sp?.proxyEtf) {
     try { seed = (await api("/api/underlying?symbol=" + sp.proxyEtf[0])).price * sp.proxyEtf[1]; } catch (e) { /* none */ }
   }
-  if (!seed) seed = name === "SPX" ? 5980 : (name === "QQQ" ? 515 : 600);
+  if (!seed) seed = name === "SPX" ? 7110 : (name === "QQQ" ? 530 : 600);
 
   // 2. 이미 로드된 최근 옵션 데이터가 있다면 별도 네트워크 호출 없이 즉시 패리티 역산! (초고속 0ms)
   if (state.data?.rows && date === state.data.date) {
@@ -234,7 +240,7 @@ async function tick(forceRecord = false) {
           const midC = (cLive.bid + cLive.ask) / 2;
           const midP = (pLive.bid + pLive.ask) / 2;
           const liveSpot = Math.round((atm + (midC - midP)) * 100) / 100;
-          if (Math.abs(liveSpot - spot) < cfg.step * 10) {
+          if (Math.abs(liveSpot - spot) < spot * 0.05) {
             spot = liveSpot;
             src = "위불 실시간 옵션 체인 (C−P+K)";
             state.lastSpot[name] = spot;

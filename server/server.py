@@ -374,7 +374,8 @@ class WebullProvider:
         return {}
 
     def snapshots(self, symbols, raw=False):
-        batches = [symbols[i:i + 25] for i in range(0, len(symbols), 25)]
+        # Webull API 제한: symbols 파라미터는 1개 이상 20개 이하만 허용됨 (20개 초과 시 HTTP 417 ILLEGAL_PARAMETER 발생)
+        batches = [symbols[i:i + 20] for i in range(0, len(symbols), 20)]
         try:
             payloads = list(self.pool.map(self._opt_batch, batches))
         except Exception:
@@ -474,7 +475,12 @@ class WebullProvider:
 
 class MockProvider:
     def __init__(self):
-        self.spot = {"SPX": 6000.0, "SPXW": 6000.0, "SPY": 600.0, "QQQ": 520.0}
+        self.spot = {
+            "SPX": 7110.0, "SPXW": 7110.0,
+            "NDX": 21850.0, "NDXP": 21850.0,
+            "RUT": 2350.0, "RUTW": 2350.0,
+            "SPY": 711.0, "QQQ": 530.0, "IWM": 235.0
+        }
 
     def expirations(self, symbol):
         return get_candidate_dates(symbol)
