@@ -225,13 +225,13 @@ async function tick() {
       $("status").className = "ok";
     }
 
-    // 다음 단계로 자동 확장
+    // 다음 단계로 부드럽게 자동 확장 (네트워크 혼잡 방지)
     if (state.loadStage === 1) {
       state.loadStage = 2;
-      setTimeout(tick, 80);
+      setTimeout(tick, 250);
     } else if (state.loadStage === 2) {
       state.loadStage = 3;
-      if (half < targetHalf) setTimeout(tick, 120);
+      if (half < targetHalf) setTimeout(tick, 350);
     }
   } catch (e) {
     if (!state.replayFrame) { $("status").textContent = "● 오류"; $("status").className = "err"; }

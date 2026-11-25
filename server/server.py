@@ -616,6 +616,12 @@ class ReusableServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
 
+    def handle_error(self, request, client_address):
+        cls, err, _ = sys.exc_info()
+        if cls in (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            return  # 클라이언트 탭 닫기/새로고침으로 인한 소켓 종료는 콘솔 에러 출력 생략
+        super().handle_error(request, client_address)
+
 
 class Handler(BaseHTTPRequestHandler):
     def _cors(self):
@@ -625,17 +631,20 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
 
     def _send_bytes(self, code, ctype, data, extra_headers=None):
-        if len(data) > 1500 and "gzip" in (self.headers.get("Accept-Encoding") or ""):
-            data = gzip.compress(data, compresslevel=5)
-            extra_headers = {**(extra_headers or {}), "Content-Encoding": "gzip"}
-        self.send_response(code)
-        self.send_header("Content-Type", ctype)
-        self._cors()
-        for k, v in (extra_headers or {}).items():
-            self.send_header(k, v)
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+        try:
+            if len(data) > 1500 and "gzip" in (self.headers.get("Accept-Encoding") or ""):
+                data = gzip.compress(data, compresslevel=5)
+                extra_headers = {**(extra_headers or {}), "Content-Encoding": "gzip"}
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self._cors()
+            for k, v in (extra_headers or {}).items():
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            pass
 
     def _send(self, code, body):
         self._send_bytes(code, "application/json", json.dumps(body, separators=(",", ":")).encode())
@@ -679,8 +688,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {"dir": DATA_DIR})
             else:
                 self._send(404, {"error": "not found"})
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            pass
         except Exception as e:  # noqa: BLE001
-            self._send(500, {"error": str(e)})
+            try:
+                self._send(500, {"error": str(e)})
+            except Exception:
+                pass
 
     def do_GET(self):
         u = urlparse(self.path)
@@ -729,8 +743,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_file(u.path)
             else:
                 self._send(404, {"error": "not found"})
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            pass
         except Exception as e:  # noqa: BLE001
-            self._send(500, {"error": str(e)})
+            try:
+                self._send(500, {"error": str(e)})
+            except Exception:
+                pass
 
     def log_message(self, *a):
         pass
