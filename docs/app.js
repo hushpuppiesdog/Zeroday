@@ -343,28 +343,31 @@ function advise(d, T, legMap) {
   const defTarget = d.spot * (dir === "up" ? 1.003 : 0.997), targetInput = parseFloat($("advTarget").value);
   const target = isFinite(targetInput) ? targetInput : defTarget;
   $("advTarget").placeholder = fx(defTarget);
-  const want = (+$("advWant").value || 50) / 100, Tnew = Math.max(T - hold / (365 * 24 * 60), 60 / YEAR_S), against = d.spot - (target - d.spot) / 2;
+  const Tnew = Math.max(T - hold / (365 * 24 * 60), 60 / YEAR_S), against = d.spot - (target - d.spot) / 2;
   const out = [];
   for (const K of d.strikes) {
     const L = legMap[K][cp], ask = L.row.ask, bid = L.row.bid;
-    if (!ask || ask < 0.1 || !L.iv) continue;
+    if (!ask || ask < 0.05 || !L.iv) continue;
     const adj = bid != null ? (ask - bid) / 2 : 0, val = (S) => Math.max(bsPrice(cp, S, K, Tnew, L.iv) - adj, 0);
     const rT = (val(target) - ask) / ask, rF = (val(d.spot) - ask) / ask, rA = (val(against) - ask) / ask;
+    const ratio = rT > 0 ? (rT / Math.max(-rF, 0.02)) : (rT - 1);
     out.push({ K, ask, cost: ask * MULT, delta: L.delta.v, theta: L.theta.v, gamma: L.gamma.v, itm: L.itm,
-               rT, rF, rA, ratio: rT / Math.max(-rF, 0.05), spreadPct: bid != null ? (ask - bid) / ask : null });
+               rT, rF, rA, ratio, spreadPct: bid != null ? (ask - bid) / ask : null });
   }
-  return { cp, dir, hold, target, want, holdSel, ok: out.filter((x) => x.rT >= want).sort((a, b) => b.ratio - a.ratio), all: out };
+  // 목표 수익률 제약 없이 손익비와 기대수익률이 가장 우수한 상위 순위로 즉시 정렬!
+  const sorted = out.sort((a, b) => b.ratio - a.ratio || b.rT - a.rT);
+  return { cp, dir, hold, target, holdSel, best: sorted.slice(0, 5), all: sorted };
 }
 
 function renderAdvisor(d, T, legMap) {
   const a = advise(d, T, legMap);
-  state.recs = new Set(a.ok.slice(0, 5).map((x) => x.K));
+  const rows = a.best;
+  state.recs = new Set(rows.map((x) => x.K));
   const holdTxt = a.holdSel >= 9999 ? `장 마감까지(${fx(T * 365 * 24 * 60, 0)}분)` : `${a.hold}분`;
-  const head = `${a.dir === "up" ? "상방 · 콜(CALL)" : "하방 · 풋(PUT)"} 매수, ${holdTxt} 보유, 지수 ${fx(d.spot)} → <b>${fx(a.target)}</b> 도달 시 목표 +${(a.want * 100).toFixed(0)}% 이상`;
-  const rows = a.ok.length ? a.ok.slice(0, 5) : a.all.slice().sort((x, y) => y.rT - x.rT).slice(0, 5);
-  const hl = a.ok.length
-    ? `④ 사기 좋은 옵션: <b>행사가 ${Math.min(...a.ok.map((x) => x.K))} ~ ${Math.max(...a.ok.map((x) => x.K))}</b> (조건 충족 ${a.ok.length}개 중 손익비 상위 아래 5개)`
-    : `⚠️ 목표 수익률 +${(a.want * 100).toFixed(0)}%를 만족하는 행사가가 없습니다. 목표 지수·보유시간·수익률을 조절해 보세요. (가장 가까운 후보 5개)`;
+  const head = `${a.dir === "up" ? "상방 · 콜(CALL)" : "하방 · 풋(PUT)"} 매수 | 보유 ${holdTxt} | 현재가 ${fx(d.spot)} → <b>예상 ${fx(a.target)}</b> 도달 시`;
+  const hl = rows.length
+    ? `💡 <b>손익비 최적 추천 행사가: ${Math.min(...rows.map((x) => x.K))} ~ ${Math.max(...rows.map((x) => x.K))}</b> (손익비 및 기대수익 상위 Top 5)`
+    : `행사가 탐색 중…`;
   state.recList = rows;
   $("advOut").innerHTML = `<div>${head}</div><div class="hl">${hl}</div>
     <table><thead><tr><th>행사가</th><th>매도호가</th><th>필요금액</th><th>델타</th><th>세타</th><th>감마</th><th>ITM%</th><th>OTM%</th><th>목표 도달 시</th><th>지수 변동 없을 때</th><th>반대로 절반 갈 때</th><th>손익비</th><th>스프레드</th></tr></thead><tbody>${
@@ -761,7 +764,7 @@ function buildContext() {
   const a = state.recList.map((x) => `${x.K}(ask ${fx(x.ask)}, 목표시 ${pct(x.rT)}, 무변동 ${pct(x.rF)}, 손익비 ${fx(x.ratio, 1)})`).join("; ");
   return [`종목 ${d.name}, 현물 ${fx(d.spot)} (${d.src}), 만기 ${d.date}, 잔여 ${fx(T * 365 * 24, 2)}시간`, `ATM 현황: ${L("C")} | ${L("P")}`,
     `ATM 흐름(최근 ${h.length}틱): ` + (samples.join(" / ") || "없음"),
-    `어드바이저: ${state.adv.dir === "up" ? "상방" : "하방"}, 보유 ${$("advHold").value}분, 예상 ${$("advTarget").value || "기본"}, 목표 ${$("advWant").value}% | 후보: ${a || "없음"}`].join("\n");
+    `어드바이저: ${state.adv.dir === "up" ? "상방" : "하방"}, 보유 ${$("advHold").value}분, 예상 ${$("advTarget").value || "기본"} | 후보: ${a || "없음"}`].join("\n");
 }
 const escHtml = (s) => s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
 function addMsg(role, text) {
@@ -834,7 +837,7 @@ $("interval").onchange = schedule;
 $("toggle").onclick = () => { state.paused = !state.paused; $("toggle").textContent = state.paused ? "▶" : "⏸"; schedule(); };
 const setDir = (dir) => { state.adv.dir = dir; $("advTarget").value = ""; $("dirUp").className = dir === "up" ? "on" : ""; $("dirDown").className = dir === "down" ? "on" : ""; render(); };
 $("dirUp").onclick = () => setDir("up"); $("dirDown").onclick = () => setDir("down");
-["advHold", "advTarget", "advWant"].forEach((id) => ($(id).oninput = render));
+["advHold", "advTarget"].forEach((id) => ($(id).oninput = render));
 function schedule() { clearInterval(state.timer); if (!state.paused) state.timer = setInterval(tick, Math.max(1, +$("interval").value) * 1000); }
 
 function updateRecUI() {
