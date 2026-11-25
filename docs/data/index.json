@@ -1,5 +1,5 @@
 {
-  "updated_at": 1795497606.2066374,
+  "updated_at": 1795579884.0214598,
   "symbols": {
     "SPX": [
       {
@@ -49,8 +49,8 @@
       {
         "ymd": "2026-11-24",
         "count": 79,
-        "spot_low": 581.13,
-        "spot_high": 610.69,
+        "spot_low": 580.37,
+        "spot_high": 610.52,
         "file": "SPY/2026-11-24.json",
         "csv": "SPY/2026-11-24.csv"
       },
