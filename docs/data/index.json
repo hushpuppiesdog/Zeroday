@@ -1,12 +1,12 @@
 {
-  "updated_at": 1795597069.4293962,
+  "updated_at": 1795664093.0738575,
   "symbols": {
     "SPX": [
       {
         "ymd": "2026-11-25",
-        "count": 79,
-        "spot_low": 5935.3,
-        "spot_high": 5965.48,
+        "count": 75,
+        "spot_low": 5983.98,
+        "spot_high": 6029.87,
         "file": "SPX/2026-11-25.json",
         "csv": "SPX/2026-11-25.csv"
       },
@@ -56,7 +56,7 @@
         "ymd": "2026-11-25",
         "count": 79,
         "spot_low": 579.98,
-        "spot_high": 610.27,
+        "spot_high": 610.15,
         "file": "SPY/2026-11-25.json",
         "csv": "SPY/2026-11-25.csv"
       },
