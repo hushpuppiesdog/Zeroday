@@ -45,7 +45,6 @@ FIELD_ALIASES = {
     "gamma": ("gamma", "g", "greeks_gamma"),
     "theta": ("theta", "t", "greeks_theta"),
     "vega": ("vega", "v_greeks", "greeks_vega"),
-    "rho": ("rho", "r", "greeks_rho"),
 }
 BAR_SPAN_SEC = {"S5": 5, "S15": 15, "M1": 60, "M5": 300, "M15": 900, "M30": 1800, "M60": 3600, "D": 86400}
 
@@ -335,7 +334,8 @@ class WebullProvider:
         if os.environ.get("WEBULL_API_ENDPOINT"):
             client.add_endpoint(region, os.environ["WEBULL_API_ENDPOINT"])
         self.dc = DataClient(client)
-        self.pool = ThreadPoolExecutor(max_workers=6)
+        self.pool = ThreadPoolExecutor(max_workers=int(os.environ.get("WEBULL_WORKERS", "8")))
+        self.bg_pool = ThreadPoolExecutor(max_workers=int(os.environ.get("WEBULL_BG_WORKERS", "6")))  # hot poller only
 
     def expirations(self, symbol):
         try:
@@ -352,84 +352,97 @@ class WebullProvider:
             pass
         return get_candidate_dates(symbol)
 
-    def _opt_batch(self, symbols):
-        import time as _t
+    INVALID = "invalid"
+
+    def _opt_call(self, symbols):
+        """One Webull call. Returns payload dict, INVALID (bad symbol in batch) or None (transient failure)."""
         for attempt in range(2):
             try:
                 res = self.dc.option_market_data.get_option_snapshot(symbols, "US_OPTION")
                 if res.status_code == 200:
                     return res.json()
-                elif res.status_code == 429:
-                    _t.sleep(1.2 * (attempt + 1))
+                if res.status_code == 429:
+                    time.sleep(0.6 * (attempt + 1))
                     continue
-                else:
-                    return {}
-            except Exception as e:
+                return self.INVALID if res.status_code in (400, 417) else None
+            except Exception as e:  # noqa: BLE001
                 err_str = str(e)
                 if "417" in err_str or "INVALID_SYMBOL" in err_str or "400" in err_str:
-                    return {}
+                    return self.INVALID
                 if attempt == 1:
-                    return {}
-                _t.sleep(0.8)
-        return {}
+                    return None
+                time.sleep(0.4)
+        return None
 
-    def snapshots(self, symbols, raw=False):
+    def _opt_batch(self, symbols):
+        """Returns (rows, failed_symbols). A batch rejected because of one bad symbol is bisected,
+        so the valid strikes still get quotes (the bad ones are cached as misses by SnapCache)."""
+        payload = self._opt_call(symbols)
+        if payload is None:
+            return [], list(symbols)
+        if payload == self.INVALID:
+            if len(symbols) == 1:
+                return [], []
+            mid = len(symbols) // 2
+            r1, f1 = self._opt_batch(symbols[:mid])
+            r2, f2 = self._opt_batch(symbols[mid:])
+            return r1 + r2, f1 + f2
+        return [normalize(i) for i in extract_items(payload) if isinstance(i, dict)], []
+
+    def fetch_rows(self, symbols, pool=None):
         # Webull API 제한: symbols 파라미터는 1개 이상 20개 이하만 허용됨 (20개 초과 시 HTTP 417 ILLEGAL_PARAMETER 발생)
         batches = [symbols[i:i + 20] for i in range(0, len(symbols), 20)]
-        try:
-            payloads = list(self.pool.map(self._opt_batch, batches))
-        except Exception:
-            payloads = [self._opt_batch(b) for b in batches]
+        rows, failed = [], []
+        for r, f in (pool or self.pool).map(self._opt_batch, batches):
+            rows.extend(r)
+            failed.extend(f)
+        return rows, failed
+
+    def fetch_rows_bg(self, symbols):
+        return self.fetch_rows(symbols, self.bg_pool)
+
+    def snapshots(self, symbols, raw=False):
         if raw:
-            return payloads
-        return [normalize(i) for p in payloads for i in extract_items(p) if isinstance(i, dict)]
+            return [self._opt_call(symbols[i:i + 20]) for i in range(0, len(symbols), 20)]
+        return self.fetch_rows(symbols)[0]
 
-    def underlying(self, symbol):
-        # 1. 실시간 CFD 및 지수/주식 시세 우선 (Yahoo Finance 실시간)
-        try:
-            target = symbol
-            if symbol in ("SPX", "SPXW"):
-                target = "^SPX"
-            elif symbol in ("NDX", "NDXP"):
-                target = "^NDX"
-            elif symbol in ("RUT", "RUTW"):
-                target = "^RUT"
-            url = f"https://query1.finance.yahoo.com/v8/finance/chart/{target}?interval=1m&range=1d"
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=4) as res:
-                data = json.loads(res.read())
-                meta = data["chart"]["result"][0]["meta"]
-                px = meta.get("regularMarketPrice") or meta.get("chartPreviousClose")
-                if px:
-                    return round(float(px), 2)
-        except Exception:
-            pass
+    def _yahoo_price(self, symbol):
+        target = {"SPX": "^SPX", "SPXW": "^SPX", "NDX": "^NDX", "NDXP": "^NDX", "RUT": "^RUT", "RUTW": "^RUT"}.get(symbol, symbol)
+        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{target}?interval=1m&range=1d"
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=4) as res:
+            meta = json.loads(res.read())["chart"]["result"][0]["meta"]
+            px = meta.get("regularMarketPrice") or meta.get("chartPreviousClose")
+            return round(float(px), 2) if px else None
 
-        # 2. 위불 fallback
+    def _webull_price(self, symbol):
         last_err = None
-        sym_list = [symbol]
-        if symbol == "SPX":
-            sym_list = ["SPX", "SPY"]
-        elif symbol == "NDX":
-            sym_list = ["NDX", "QQQ"]
-        elif symbol == "RUT":
-            sym_list = ["RUT", "IWM"]
-
-        for s in sym_list:
+        proxy = {"SPX": [("SPX", 1.0), ("SPY", 10.0)], "NDX": [("NDX", 1.0), ("QQQ", 40.0)], "RUT": [("RUT", 1.0), ("IWM", 10.0)]}
+        for s, mult in proxy.get(symbol, [(symbol, 1.0)]):
             for cat in ("US_STOCK", "US_ETF"):
                 try:
                     res = self.dc.market_data.get_snapshot(s, cat)
                     if res.status_code == 200:
                         items = extract_items(res.json())
                         if items and (px := normalize(items[0]).get("last")):
-                            if symbol == "SPX" and s == "SPY":
-                                return round(px * 10.0, 2)
-                            elif symbol == "NDX" and s == "QQQ":
-                                return round(px * 40.0, 2)
-                            return px
-                except Exception as e:
+                            return round(px * mult, 2)
+                except Exception as e:  # noqa: BLE001
                     last_err = e
         raise RuntimeError(f"underlying price unavailable for {symbol}: {last_err}")
+
+    def underlying(self, symbol):
+        # 항상 Webull 우선 (SPX 옵션은 야간 GTH 세션에도 거래되므로 장 시간과 무관하게 Webull 시세 사용).
+        # 지수는 화면에서 Webull 옵션 패리티 C-P+K 로 정밀 보정되고, Yahoo는 Webull 실패 시에만 사용.
+        order = (self._webull_price, self._yahoo_price)
+        err = None
+        for fn in order:
+            try:
+                px = fn(symbol)
+                if px:
+                    return px
+            except Exception as e:  # noqa: BLE001
+                err = e
+        raise RuntimeError(f"underlying price unavailable for {symbol}: {err}")
 
     def bars(self, symbol, timespan="M1", count=240):
         # 실시간 봉 데이터 (Yahoo Finance 연동 - 위불 stock bars 400 에러 방지)
@@ -507,6 +520,9 @@ class MockProvider:
         for k in self.spot:
             self.spot[k] = round(self.spot[k] * (1 + random.gauss(0, 0.00012)), 2)
         return [self._option_row(sym, None) for sym in symbols]
+
+    def fetch_rows(self, symbols):
+        return self.snapshots(symbols), []
 
     def bars(self, symbol, timespan="M1", count=180):
         step = BAR_SPAN_SEC.get(timespan, 60)
@@ -586,21 +602,169 @@ def chat(body):
 
 # ----------------------------------------------------------------------- http
 PROVIDER, STORE = None, None
-_CACHE, _CACHE_LOCK = {}, threading.Lock()
+_CACHE, _CACHE_LOCK, _INFLIGHT = {}, threading.Lock(), {}
+_BG = ThreadPoolExecutor(max_workers=4)
 
 
-def cached(key, ttl, fn):
-    now = time.time()
-    with _CACHE_LOCK:
-        if (hit := _CACHE.get(key)) and hit[0] > now:
-            return hit[1]
-        if len(_CACHE) > 500:
-            for k in [k for k, v in _CACHE.items() if v[0] <= now]:
-                del _CACHE[k]
-    val = fn()
-    with _CACHE_LOCK:
-        _CACHE[key] = (now + ttl, val)
-    return val
+def _refresh(key, ttl, fn):
+    try:
+        val = fn()
+        with _CACHE_LOCK:
+            _CACHE[key] = (time.time() + ttl, val)
+        return val
+    finally:
+        with _CACHE_LOCK:
+            _INFLIGHT.pop(key, None).set()
+
+
+def cached(key, ttl, fn, stale=0.0):
+    """TTL cache with single-flight (concurrent callers share one upstream call) and
+    stale-while-revalidate (within `stale` seconds after expiry the old value is returned
+    immediately while a background refresh runs)."""
+    while True:
+        now = time.time()
+        with _CACHE_LOCK:
+            hit = _CACHE.get(key)
+            if hit and hit[0] > now:
+                return hit[1]
+            ev = _INFLIGHT.get(key)
+            if hit and hit[0] + stale > now:
+                if ev is None:
+                    _INFLIGHT[key] = threading.Event()
+                    _BG.submit(_refresh, key, ttl, fn)
+                return hit[1]
+            if len(_CACHE) > 500:
+                for k in [k for k, v in _CACHE.items() if v[0] + stale + 60 <= now and k not in _INFLIGHT]:
+                    del _CACHE[k]
+            if ev is None:
+                _INFLIGHT[key] = threading.Event()
+                break
+        ev.wait(15)  # another thread is fetching the same key → reuse its result
+    return _refresh(key, ttl, fn)
+
+
+class SnapCache:
+    """Per-option-symbol quote cache. Overlapping requests (ATM core vs full chain, several tabs,
+    parity probe) only fetch the symbols that are actually stale, and never the same symbol twice
+    at the same time. Symbols Webull does not know are remembered as misses for a while.
+    It also remembers which symbols the browser asked for recently, so the hot poller can keep
+    them fresh in the background and browser requests are answered instantly from memory."""
+
+    def __init__(self, ttl=0.8, miss_ttl=30.0):
+        self.ttl, self.miss_ttl = ttl, miss_ttl
+        self.rows, self.inflight, self.req = {}, {}, {}
+        self.lock = threading.Lock()
+
+    def _fetch(self, need, fetch):
+        ts = time.time()
+        try:
+            rows, failed = fetch(need)
+            got = {r.get("symbol"): r for r in rows if r.get("symbol")}
+            failed, ts = set(failed), time.time()
+            with self.lock:
+                for s in need:
+                    if s in got:
+                        self.rows[s] = (ts, got[s])
+                    elif s not in failed:
+                        self.rows[s] = (ts, None)
+        finally:
+            with self.lock:
+                ev = None
+                for s in need:
+                    ev = self.inflight.pop(s, None) or ev
+                if len(self.rows) > 20000:
+                    for k in [k for k, v in self.rows.items() if ts - v[0] > 600]:
+                        del self.rows[k]
+            if ev:
+                ev.set()
+
+    def _claim(self, symbols, max_age, now, miss_age=None):
+        need, wait = [], []
+        miss_age = self.miss_ttl if miss_age is None else miss_age
+        for s in symbols:
+            hit = self.rows.get(s)
+            if hit and now - hit[0] < (max_age if hit[1] is not None else miss_age):
+                continue
+            (wait if s in self.inflight else need).append(s)
+        ev = threading.Event()
+        for s in need:
+            self.inflight[s] = ev
+        return need, wait
+
+    def get(self, symbols, fetch, max_age=None):
+        now = time.time()
+        with self.lock:
+            for s in symbols:
+                self.req[s] = now
+            age = self.ttl if max_age is None else max_age
+            need, wait = self._claim(symbols, age, now, miss_age=max(self.miss_ttl, age))
+        if need:
+            self._fetch(need, fetch)
+        # 다른 스레드(백그라운드 폴러 등)가 받는 중인 심볼: 캐시 값이 있으면 기다리지 않고 그걸 씀,
+        # 캐시가 아예 없는 것만 최대 4초(전체 합산)까지 기다림
+        deadline = time.time() + 4.0
+        for s in wait:
+            if s in self.rows:
+                continue
+            other = self.inflight.get(s)
+            if other:
+                other.wait(max(0.0, deadline - time.time()))
+        with self.lock:
+            return [hit[1] for s in symbols if (hit := self.rows.get(s)) and hit[1] is not None]
+
+    def refresh(self, symbols, fetch, min_age=0.6):
+        """Background refresh: re-fetch symbols older than min_age (skips ones already in flight)."""
+        with self.lock:
+            need, _ = self._claim(symbols, min_age, time.time())
+        if need:
+            self._fetch(need, fetch)
+
+    def hot_sets(self, now, hot_s=4.0, warm_s=30.0):
+        with self.lock:
+            for k in [k for k, t in self.req.items() if now - t > 300]:
+                del self.req[k]
+            hot = [k for k, t in self.req.items() if now - t < hot_s]
+            warm = [k for k, t in self.req.items() if hot_s <= now - t < warm_s]
+        return hot, warm
+
+
+SNAP = SnapCache()
+
+
+HOT_MAX_AGE = 60.0  # anything seen in the last minute is served instantly from memory; the hot poller keeps ATM ~1s / rest ~2s fresh
+
+
+def start_hot_poller(period=0.9):
+    """Keeps the option quotes the browser is watching fresh, continuously, from Webull.
+    ATM symbols requested in the last 4s refresh every round (~1s); the rest of the chain every 2nd round.
+    Stops polling by itself when no browser has asked for 30s."""
+    def loop():
+        rnd = 0
+        while True:
+            t0 = time.time()
+            try:
+                hot, warm = SNAP.hot_sets(t0)
+                syms = hot + (warm if rnd % 2 == 0 else [])
+                if syms:
+                    SNAP.refresh(syms, getattr(PROVIDER, "fetch_rows_bg", PROVIDER.fetch_rows))
+            except Exception:  # noqa: BLE001
+                pass
+            rnd += 1
+            time.sleep(max(0.15, period - (time.time() - t0)))
+    threading.Thread(target=loop, daemon=True).start()
+
+
+def warm_up(symbol="SPX"):
+    """Pre-load the slow upstream calls so the first browser request is instant."""
+    def run():
+        for key, ttl, fn in ((("u", symbol), 2.0, lambda: PROVIDER.underlying(symbol)),
+                             (("exp", symbol), 3600, lambda: PROVIDER.expirations(symbol)),
+                             (("b", symbol, "M1", 200), 5.0, lambda: PROVIDER.bars(symbol, "M1", 200))):
+            try:
+                cached(key, ttl, fn, stale=30)
+            except Exception:  # noqa: BLE001
+                pass
+    threading.Thread(target=run, daemon=True).start()
 
 
 def start_background_recorder(symbols, interval=15):
@@ -652,7 +816,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send_bytes(self, code, ctype, data, extra_headers=None):
         try:
-            if len(data) > 1500 and "gzip" in (self.headers.get("Accept-Encoding") or ""):
+            local = self.client_address[0] in ("127.0.0.1", "::1")
+            if not local and len(data) > 1500 and "gzip" in (self.headers.get("Accept-Encoding") or ""):
                 data = gzip.compress(data, compresslevel=5)
                 extra_headers = {**(extra_headers or {}), "Content-Encoding": "gzip"}
             self.send_response(code)
@@ -677,8 +842,16 @@ class Handler(BaseHTTPRequestHandler):
         ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
         if ctype.startswith("text/") or ctype.endswith("javascript"):
             ctype += "; charset=utf-8"
+        st = os.stat(full)
+        etag = f'"{int(st.st_mtime_ns):x}-{st.st_size:x}"'
+        if self.headers.get("If-None-Match") == etag:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         with open(full, "rb") as f:
-            self._send_bytes(200, ctype, f.read(), {"Cache-Control": "no-cache"})
+            self._send_bytes(200, ctype, f.read(), {"Cache-Control": "no-cache", "ETag": etag})
 
     def do_OPTIONS(self):
         self.send_response(204)
@@ -729,14 +902,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {"ok": True, "mock": isinstance(PROVIDER, MockProvider)})
             elif u.path == "/api/expirations":
                 sym = q.get("symbol", "SPX")
-                exp = cached(("exp", sym), 180, lambda: PROVIDER.expirations(sym))
+                exp = cached(("exp", sym), 3600, lambda: PROVIDER.expirations(sym), stale=6 * 3600)
                 self._send(200, {"symbol": sym, "expirations": exp})
             elif u.path == "/api/underlying":
                 sym = q["symbol"]
-                self._send(200, {"symbol": sym, "price": cached(("u", sym), 0.8, lambda: PROVIDER.underlying(sym)), "ts": time.time()})
+                self._send(200, {"symbol": sym, "price": cached(("u", sym), 2.0, lambda: PROVIDER.underlying(sym), stale=30), "ts": time.time()})
             elif u.path == "/api/snapshots":
-                syms = [s for s in q["symbols"].split(",") if s]
-                rows = cached(("s", tuple(syms)), 0.5, lambda: PROVIDER.snapshots(syms))
+                syms = list(dict.fromkeys(s for s in q["symbols"].split(",") if s))
+                rows = SNAP.get(syms, PROVIDER.fetch_rows, max_age=HOT_MAX_AGE)
                 rec_done = False
                 if q.get("record") == "1" and "under" in q and "spot" in q and "expiry" in q:
                     STORE.record(q["under"], q["expiry"], num(q["spot"]), q.get("src", ""), rows)
@@ -746,7 +919,7 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path == "/api/bars":
                 sym, span, cnt = q["symbol"], q.get("timespan", "M1"), int(q.get("count", 240))
                 try:
-                    res_bars = cached(("b", sym, span, cnt), 5.0, lambda: PROVIDER.bars(sym, span, cnt))
+                    res_bars = cached(("b", sym, span, cnt), 5.0, lambda: PROVIDER.bars(sym, span, cnt), stale=60)
                     self._send(200, {"symbol": sym, "timespan": span, **res_bars})
                 except Exception as bar_err:
                     self._send(200, {"symbol": sym, "timespan": span, "bars": [], "source": "대기중 (트뷰 차트 이용 권장)"})
@@ -803,6 +976,8 @@ def main():
     if args.record:
         start_background_recorder([s.strip().upper() for s in args.record.split(",") if s.strip()])
     url = f"http://127.0.0.1:{args.port}/"
+    warm_up("SPX")
+    start_hot_poller()
     print(f"Dashboard & Proxy ready: {url}  ({'MOCK' if args.mock else 'Webull'})")
     if args.open:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
