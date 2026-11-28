@@ -9,14 +9,11 @@ echo =======================================================
 echo.
 echo [1/2] 오늘자 시장 데이터 수집 및 docs/data/ 아카이브 생성 중...
 
-where python >nul 2>nul
-if %ERRORLEVEL% EQU 0 (
-    set "PY_CMD=python"
-) else (
-    set "PY_CMD=py -3"
-)
-
-%PY_CMD% server\collector.py
+rem Webull SDK supports Python <=3.14 -> prefer 3.14
+set "PY_EXE=%LOCALAPPDATA%\Python\pythoncore-3.14-64\python.exe"
+if not exist "%PY_EXE%" set "PY_EXE=%LOCALAPPDATA%\Programs\Python\Python313\python.exe"
+if not exist "%PY_EXE%" set "PY_EXE=python"
+"%PY_EXE%" server\collector.py
 
 if %ERRORLEVEL% NEQ 0 (
     echo.

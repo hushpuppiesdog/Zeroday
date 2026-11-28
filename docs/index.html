@@ -7,14 +7,8 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <title>SPX PULSE - 0DTE Options Dashboard</title>
-<!-- 외부 차트 서버에 미리 연결 (TradingView 위젯 첫 표시 시간 단축) -->
-<link rel="preconnect" href="https://s3.tradingview.com" crossorigin>
-<link rel="preconnect" href="https://s.tradingview.com" crossorigin>
-<link rel="preconnect" href="https://www.tradingview-widget.com" crossorigin>
-<link rel="preconnect" href="https://www.tradingview.com" crossorigin>
-<link rel="preload" as="script" href="https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js">
 <link rel="stylesheet" href="style.css">
-<script defer src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+<!-- 외부 스크립트(TradingView 위젯, 차트 라이브러리)는 app.js가 필요할 때만 불러옴 -->
 <script defer src="app.js"></script>
 </head>
 <body>

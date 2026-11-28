@@ -742,6 +742,7 @@ def start_hot_poller(period=0.9):
         rnd = 0
         while True:
             t0 = time.time()
+            syms = []
             try:
                 hot, warm = SNAP.hot_sets(t0)
                 syms = hot + (warm if rnd % 2 == 0 else [])
@@ -750,7 +751,8 @@ def start_hot_poller(period=0.9):
             except Exception:  # noqa: BLE001
                 pass
             rnd += 1
-            time.sleep(max(0.15, period - (time.time() - t0)))
+            # 보는 브라우저가 없으면 3초에 한 번만 깨어남 (유휴 CPU 절약)
+            time.sleep(3.0 if not syms else max(0.15, period - (time.time() - t0)))
     threading.Thread(target=loop, daemon=True).start()
 
 
@@ -965,8 +967,13 @@ def main():
     ap.add_argument("--record", default="")
     ap.add_argument("--open", action="store_true")
     ap.add_argument("--export", action="store_true")
+    ap.add_argument("--lite", action="store_true", help="저사양 PC: 스레드 수·폴링 빈도 낮춤")
     args = ap.parse_args()
     load_env()
+    lite = args.lite or os.environ.get("ZERODAY_LITE") == "1"
+    if lite:  # .env 값이 있으면 그걸 우선
+        os.environ.setdefault("WEBULL_WORKERS", "4")
+        os.environ.setdefault("WEBULL_BG_WORKERS", "3")
     STORE = HistoryStore(args.db)
     if args.export:
         return print(json.dumps(export_archive(STORE), ensure_ascii=False))
@@ -977,8 +984,8 @@ def main():
         start_background_recorder([s.strip().upper() for s in args.record.split(",") if s.strip()])
     url = f"http://127.0.0.1:{args.port}/"
     warm_up("SPX")
-    start_hot_poller()
-    print(f"Dashboard & Proxy ready: {url}  ({'MOCK' if args.mock else 'Webull'})")
+    start_hot_poller(period=1.8 if lite else 0.9)
+    print(f"Dashboard & Proxy ready: {url}  ({'MOCK' if args.mock else 'Webull'}{', LITE' if lite else ''})")
     if args.open:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
     ReusableServer(("127.0.0.1", args.port), Handler).serve_forever()

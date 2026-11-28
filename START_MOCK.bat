@@ -18,7 +18,9 @@ if defined NEED_RELAUNCH if not "%~1"=="--child" (
   exit /b
 )
 
-set "PY_EXE=%LOCALAPPDATA%\Programs\Python\Python313\python.exe"
+rem Webull SDK supports Python <=3.14 -> prefer 3.14
+set "PY_EXE=%LOCALAPPDATA%\Python\pythoncore-3.14-64\python.exe"
+if not exist "%PY_EXE%" set "PY_EXE=%LOCALAPPDATA%\Programs\Python\Python313\python.exe"
 if not exist "%PY_EXE%" set "PY_EXE=python"
 
 echo ========================================================

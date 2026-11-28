@@ -7,7 +7,7 @@ const $ = (id) => document.getElementById(id);
 const LITE = (() => {
   const saved = localStorage.getItem("lite");
   if (saved != null) return saved === "1";
-  return (navigator.hardwareConcurrency || 8) <= 4 || (navigator.deviceMemory || 8) <= 4;
+  return (navigator.hardwareConcurrency || 8) <= 4 || (navigator.deviceMemory || 8) <= 4 || !!navigator.connection?.saveData;
 })();
 
 const state = {
@@ -38,9 +38,16 @@ const NY_FMT = new Intl.DateTimeFormat("en-US", {
   timeZone: "America/New_York", hourCycle: "h23",
   year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
 });
+// formatToParts는 느림(셀마다 호출 시 틱당 수백 회) → 뉴욕 UTC 오프셋을 1분 단위로 캐시 (DST 전환도 1분 내 반영)
+let nyOffMin = -1, nyOff = 0;
 function nyNow(epochMs = Date.now()) {
-  const p = Object.fromEntries(NY_FMT.formatToParts(new Date(epochMs)).map((x) => [x.type, x.value]));
-  return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second);
+  const m = Math.floor(epochMs / 60000);
+  if (m !== nyOffMin) {
+    const p = Object.fromEntries(NY_FMT.formatToParts(new Date(m * 60000)).map((x) => [x.type, x.value]));
+    nyOff = Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, 0) - m * 60000;
+    nyOffMin = m;
+  }
+  return epochMs - (epochMs % 1000) + nyOff;
 }
 const pad = (n, w = 2) => String(n).padStart(w, "0");
 const ymdOf = (ms) => { const d = new Date(ms); return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`; };
@@ -458,6 +465,8 @@ function renderAdvisor(d, T, legMap) {
   state.recs = new Set(rows.map((x) => x.K));
   const holdTxt = a.holdSel >= 9999 ? `장 마감까지(${fx(T * 365 * 24 * 60, 0)}분)` : `${a.hold}분`;
   state.recList = rows;
+  // 어드바이저가 화면 밖이면 추천 계산(체인 하이라이트용)만 하고 큰 HTML 생성은 건너뜀 → 보이는 순간 다시 그림
+  if (state.advOffscreen) { state.advDirty = true; return; }
 
   $("advSpotDisplay").value = fx(d.spot);
   $("advSubhead").textContent = `현재 $${fx(d.spot)} → 목표 $${fx(a.target)} (${holdTxt})`;
@@ -614,6 +623,10 @@ new IntersectionObserver((ents) => {
   state.chainOffscreen = !ents[0].isIntersecting;
   if (!state.chainOffscreen && state.chainDirty) { state.chainDirty = false; render(); }
 }).observe($("chainBox"));
+new IntersectionObserver((ents) => {
+  state.advOffscreen = !ents[0].isIntersecting;
+  if (!state.advOffscreen && state.advDirty) { state.advDirty = false; updateAdvisorOnly(); }
+}).observe($("advisor"));
 
 // ---------- 모바일 위불식 체인: [콜 컬럼들 | 행사가(고정) | 풋 컬럼들], 양쪽이 같은 양만큼 대칭으로 이동
 function renderMirror(specs, callCols, spotIdx, d, key) {
@@ -708,6 +721,17 @@ function strikeCenterX() {
 function centerStrikeX() { $("wrap").scrollLeft = strikeCenterX(); }
 
 // ---------- Charts
+// 차트 라이브러리(~160KB)는 빠른 차트/리플레이 탭을 처음 열 때만 받음 (TradingView 탭만 쓰면 아예 안 받음)
+let chartLibP = null;
+function loadChartLib() {
+  if (window.LightweightCharts) return Promise.resolve();
+  return (chartLibP ||= new Promise((ok, fail) => {
+    const s = document.createElement("script");
+    s.src = "https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js";
+    s.onload = ok; s.onerror = () => { chartLibP = null; fail(); };
+    document.head.appendChild(s);
+  }));
+}
 const chartOpts = () => ({
   autoSize: true,
   layout: { background: { type: "solid", color: "#0e1116" }, textColor: "#9aa4b2" },
@@ -752,7 +776,10 @@ function drawLiveChart(keepView = false) {
   }
 
   $("barStat").innerHTML = `출처 <b>${state.barSrc}</b> · 고점 <b class="pos">${fx(hi)}</b> · 저점 <b class="neg">${fx(lo)}</b> · 현재 <b>${fx(last.close)}</b>`;
-  if (!window.LightweightCharts) { el.textContent = "차트 라이브러리(CDN) 로드 실패"; return; }
+  if (!window.LightweightCharts) {
+    loadChartLib().then(() => drawLiveChart(keepView), () => { el.textContent = "차트 라이브러리(CDN) 로드 실패"; });
+    return;
+  }
   if (!state.liveChart) {
     state.liveChart = LightweightCharts.createChart(el, chartOpts());
     state.liveSeries = state.liveChart.addCandlestickSeries({ upColor: "#22d39a", downColor: "#ff6b72", borderVisible: false, wickUpColor: "#22d39a", wickDownColor: "#ff6b72" });
@@ -778,6 +805,12 @@ const TV_MAP = { NDX: "NASDAQ:NDX", RUT: "TVC:RUT", XSP: "CBOE:XSP" };
 const tvSymbol = () => (state.symbol === "SPX" ? $("tvFeed").value : TV_MAP[state.symbol] || state.symbol);
 // 첫 체인 렌더 후(또는 최대 1.2초 뒤)에 위젯을 만들어 시세 로딩과 경쟁하지 않게 함
 let tvGateOpen = false;
+// 일반 모드에서 TradingView 탭일 때만 서버에 미리 연결 (가벼운 모드·다른 탭이면 연결 자체를 안 함)
+if (!LITE && (localStorage.getItem("chartTab") || "tv") === "tv") {
+  for (const h of ["https://s3.tradingview.com", "https://s.tradingview.com", "https://www.tradingview-widget.com"]) {
+    const l = document.createElement("link"); l.rel = "preconnect"; l.href = h; l.crossOrigin = ""; document.head.appendChild(l);
+  }
+}
 const openTvGate = (force) => {
   if (tvGateOpen) return;
   if (LITE && !force) {  // 가벼운 모드: 무거운 TradingView 위젯은 클릭할 때만
@@ -854,7 +887,8 @@ function minMaxIdx() {
 }
 function drawReplayChart() {
   const el = $("repChart"), pts = state.repPoints;
-  if (!pts.length || !window.LightweightCharts) return;
+  if (!pts.length) return;
+  if (!window.LightweightCharts) { loadChartLib().then(drawReplayChart, () => { $("repLabel").textContent = "차트 라이브러리(CDN) 로드 실패"; }); return; }
   if (!state.repChart) {
     state.repChart = LightweightCharts.createChart(el, chartOpts());
     state.repSeries = state.repChart.addAreaSeries({ lineColor: "#3b82f6", topColor: "rgba(59,130,246,0.35)", bottomColor: "rgba(59,130,246,0.02)", lineWidth: 2 });
@@ -1028,6 +1062,9 @@ function setTab(t) {
   localStorage.setItem("chartTab", t);
   [["tabBtnLive", "live"], ["tabBtnTV", "tv"], ["tabBtnRep", "rep"]].forEach(([id, k]) => $(id).classList.toggle("active", t === k));
   [["tabLive", "live"], ["tabTV", "tv"], ["tabRep", "rep"]].forEach(([id, k]) => $(id).classList.toggle("hidden", t !== k));
+  if (t !== "tv") loadChartLib().catch(() => {});
+  // 가벼운 모드: 숨겨진 TradingView iframe도 계속 CPU·네트워크를 쓰므로 다른 탭으로 가면 내림
+  if (LITE && t !== "tv" && state.tvKey) { state.tvKey = ""; $("tvBox").replaceChildren(); }
   if (t === "live") loadLiveBars();
   if (t === "tv") renderTV();
   if (t === "rep" && state.repLoadedFor !== state.symbol) { state.repLoadedFor = state.symbol; loadReplayDates(); }
