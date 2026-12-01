@@ -1,7 +1,7 @@
 ﻿"use strict";
 const SPECIAL = { SPX: { root: "SPXW", step: 5, proxyEtf: ["SPY", 10] }, NDX: { root: "NDXP", step: 25 }, RUT: { root: "RUTW", step: 5 }, XSP: { root: "XSP", step: 1 } };
 const MULT = 100, R = 0.045, YEAR_S = 365 * 24 * 3600;
-const SPAN_SEC = { M1: 60, M5: 300, M15: 900, M60: 3600 };
+const SPAN_SEC = { M1: 60, M5: 300, M15: 900, M30: 1800, M60: 3600, D: 86400 };
 const $ = (id) => document.getElementById(id);
 // 가벼운 모드: 저사양 PC(코어 4개 이하 또는 메모리 4GB 이하)는 자동 ON, 설정에서 직접 켜고 끌 수 있음
 const LITE = (() => {
@@ -294,10 +294,10 @@ const volf = (v) => (v == null ? "–" : nf(0).format(v));
 const pct = (v) => (v == null || !isFinite(v) ? "–" : (v >= 0 ? "+" : "") + (v * 100).toFixed(0) + "%");
 const pcls = (v) => (v == null ? "" : v >= 0 ? "pos" : "neg");
 
-const ALL_COLS = ["itmp", "otmp", "margin", "turn", "vol", "vega", "theta", "gamma", "delta", "iv", "mid", "ask", "bid"];
+const ALL_COLS = ["itmp", "otmp", "margin", "turn", "vol", "vega", "theta", "gamma", "delta", "iv", "spread", "mid", "ask", "bid"];
 const FIGMA_COLS_CALL = ["vol", "delta", "iv", "bid", "ask"];
 const FIGMA_COLS_PUT = ["bid", "ask", "iv", "delta", "vol"];
-const HEAD = { last: "최근가", oi: "미결제약정", itmp: "ITM %", otmp: "OTM %", margin: "필요금액(매수)", turn: "거래대금", vol: "거래량", vega: "베가", theta: "세타", gamma: "감마", delta: "델타", iv: "IV", mid: "중간가", ask: "매도호가", bid: "매수호가" };
+const HEAD = { last: "최근가", oi: "미결제약정", itmp: "ITM %", otmp: "OTM %", margin: "필요금액(매수)", turn: "거래대금", vol: "거래량", vega: "베가", theta: "세타", gamma: "감마", delta: "델타", iv: "IV", spread: "스프레드%", mid: "중간가", ask: "매도호가", bid: "매수호가" };
 const HEAD_TOOLTIPS = {
   delta: "【델타 (Delta)】 기초자산 $1 변동 시 옵션 가격 변동액 (0 ~ 1)\n" +
          "▲ 클수록 (1에 수렴): 지수와 1:1로 동일하게 움직임. 방향 맞췄을 때 가장 빠르고 안정적인 수익\n" +
@@ -320,6 +320,7 @@ const HEAD_TOOLTIPS = {
   turn: "【거래대금】 오늘 이 행사가에서 오간 총 거래금액 ($)",
   vol: "【거래량】 오늘 거래된 총 계약 수 (유동성 확인 필수)",
   mid: "【중간가】 (매수호가 + 매도호가) / 2",
+  spread: "【스프레드 %】 (매도호가 − 매수호가) / 매도호가 × 100 (낮을수록 진입·청산 슬리피지 유리)",
   ask: "【매도호가】 옵션 매수 시 지불해야 하는 시장 가격",
   last: "【최근가】 마지막으로 체결된 가격",
   oi: "【미결제약정 (Open Interest)】 아직 청산되지 않은 계약 수 (많을수록 관심·유동성 큼)",
@@ -343,9 +344,9 @@ function leg(cp, d, K, T) {
 }
 // 모바일 양방향(위불 방식): 행사가 열만 가운데 고정, 양쪽 컬럼은 손가락 따라 대칭으로 미끄러짐
 // 행사가에서 바깥쪽 순서 (위불: 매수·매도·최근가·거래량·미결제·IV·델타·세타·ITM%)
-const MIRROR_COLS = ["bid", "ask", "last", "vol", "oi", "iv", "delta", "gamma", "theta", "vega", "itmp", "otmp", "mid", "margin", "turn"];
-const HEAD_SHORT = { bid: "매수", ask: "매도", last: "최근가", oi: "미결제", margin: "필요금액", turn: "거래대금", vol: "거래량", itmp: "ITM%", otmp: "OTM%", mid: "중간가" };
-const HIDE_MOBILE_COLS = new Set(["otmp", "turn", "vol", "vega", "mid"]);
+const MIRROR_COLS = ["bid", "ask", "spread", "last", "vol", "oi", "iv", "delta", "gamma", "theta", "vega", "itmp", "otmp", "mid", "margin", "turn"];
+const HEAD_SHORT = { bid: "매수", ask: "매도", spread: "스프%", last: "최근가", oi: "미결제", margin: "필요금액", turn: "거래대금", vol: "거래량", itmp: "ITM%", otmp: "OTM%", mid: "중간가" };
+const HIDE_MOBILE_COLS = new Set(["otmp", "turn", "vol", "vega", "mid", "spread"]);
 
 // 셀 = [class, text]. 툴팁은 헤더(th)에만 (셀마다 넣으면 매 틱 수천 개의 큰 문자열 생성)
 // 모바일 그릭스 페이지 모드: 좁은 칸에 맞게 짧은 숫자
@@ -365,6 +366,10 @@ function cell(L, col, side, isItm) {
     case "gamma": return [base + (L.gamma.est ? "est" : ""), fx(L.gamma.v, 4)];
     case "delta": return [base + (L.delta.est ? "est" : ""), fx(L.delta.v, COMPACT ? 3 : 4)];
     case "iv": return [base + (L.ivEst ? "est" : ""), L.iv ? fx(L.iv * 100, COMPACT ? 1 : 2) + "%" : "–"];
+    case "spread": {
+      const sp = L.row.bid != null && L.row.ask != null && L.row.ask > 0 ? ((L.row.ask - L.row.bid) / L.row.ask) * 100 : null;
+      return [base + "muted-num", sp != null ? fx(sp, 1) + "%" : "–"];
+    }
     case "mid": return [base, fx(L.mid)];
     case "last": return [base + "last", fx(L.row.last)];
     case "oi": return [base + "muted-num", COMPACT ? kfmt(L.row.oi) : volf(L.row.oi)];
@@ -990,53 +995,135 @@ function downloadCsv(filename, rows) {
   downloadText(filename, "\ufeff" + rows.map((r) => r.map(escCsv).join(",")).join("\r\n"), "text/csv;charset=utf-8;");
 }
 const mdNum = (v, d = 2) => (v == null || !isFinite(v) ? "" : String(Number(Number(v).toFixed(d))));
-function framesToMarkdown(symbol, ymd, frames) {
+const MD_DEF_OPTS = { tfs: ["raw"], cols: ["mid", "spr", "iv", "delta", "gamma", "theta", "vega", "vol", "oi"] };
+function loadMdOpts() {
+  try {
+    const s = JSON.parse(localStorage.getItem("mdExportOpts") || "null");
+    if (s && Array.isArray(s.tfs) && s.tfs.length && Array.isArray(s.cols) && s.cols.length) return s;
+  } catch (e) {}
+  return { tfs: [...MD_DEF_OPTS.tfs], cols: [...MD_DEF_OPTS.cols] };
+}
+function getMdOpts() {
+  const tfBox = $("mdTfOpts"), colBox = $("mdColOpts");
+  if (!tfBox || !colBox) return loadMdOpts();
+  const tfs = [...tfBox.querySelectorAll("input:checked")].map((x) => x.value);
+  const cols = [...colBox.querySelectorAll("input:checked")].map((x) => x.value);
+  return { tfs: tfs.length ? tfs : ["raw"], cols: cols.length ? cols : [...MD_DEF_OPTS.cols] };
+}
+function syncMdOptsUI() {
+  const opts = loadMdOpts();
+  const tfBox = $("mdTfOpts"), colBox = $("mdColOpts");
+  if (tfBox) tfBox.querySelectorAll("input").forEach((el) => { el.checked = opts.tfs.includes(el.value); });
+  if (colBox) colBox.querySelectorAll("input").forEach((el) => { el.checked = opts.cols.includes(el.value); });
+}
+function saveMdOpts() {
+  try { localStorage.setItem("mdExportOpts", JSON.stringify(getMdOpts())); } catch (e) {}
+}
+function resampleMdFrames(frames, tf) {
+  if (tf === "raw" || !frames.length) return frames;
+  const step = Number(tf) * 60;
+  if (!step || !isFinite(step)) return frames;
+  const buckets = new Map();
+  for (const fr of frames) {
+    const b = Math.floor((fr.ts || 0) / step);
+    buckets.set(b, fr);
+  }
+  return [...buckets.keys()].sort((a, b) => a - b).map((k) => buckets.get(k));
+}
+const MD_COL_SPECS = [
+  { id: "mid", hdr: ["M"], get: (x) => [mdNum(x.mid)] },
+  { id: "ba", hdr: ["B", "A"], get: (x) => [mdNum(x.bid), mdNum(x.ask)] },
+  { id: "spr", hdr: ["Spr%"], get: (x) => [x.spr != null ? mdNum(x.spr, 1) : ""] },
+  { id: "iv", hdr: ["IV"], get: (x) => [x.iv != null ? mdNum(x.iv > 3 ? x.iv : x.iv * 100, 1) : ""] },
+  { id: "delta", hdr: ["D"], get: (x) => [mdNum(x.delta, 3)] },
+  { id: "gamma", hdr: ["G"], get: (x) => [mdNum(x.gamma, 4)] },
+  { id: "theta", hdr: ["Th"], get: (x) => [mdNum(x.theta, 2)] },
+  { id: "vega", hdr: ["V"], get: (x) => [mdNum(x.vega, 3)] },
+  { id: "vol", hdr: ["Vol"], get: (x) => [x.vol != null ? mdNum(x.vol, 0) : ""] },
+  { id: "oi", hdr: ["OI"], get: (x) => [x.oi != null ? mdNum(x.oi, 0) : ""] },
+  { id: "itm", hdr: ["ITM%", "OTM%"], get: (x) => [x.itm != null ? mdNum(x.itm, 1) : "", x.otm != null ? mdNum(x.otm, 1) : ""] },
+];
+function framesToMarkdown(symbol, ymd, frames, opts = getMdOpts()) {
   if (!frames || !frames.length) return `# ${symbol} ${ymd} 0DTE Greeks\n(데이터 없음)\n`;
   const spots = frames.map((f) => f.spot).filter((v) => v != null && isFinite(v));
   const o = spots[0], c = spots[spots.length - 1], h = Math.max(...spots), l = Math.min(...spots);
+  const specs = MD_COL_SPECS.filter((s) => opts.cols.includes(s.id));
+  const activeSpecs = specs.length ? specs : MD_COL_SPECS.filter((s) => MD_DEF_OPTS.cols.includes(s.id));
+  const cHdrs = activeSpecs.flatMap((s) => s.hdr.map((x) => "c" + x));
+  const pHdrs = activeSpecs.flatMap((s) => s.hdr.map((x) => "p" + x));
+  const hdrLine = "|K|" + cHdrs.join("|") + "|" + pHdrs.join("|") + "|";
+  const sepLine = "|" + Array(1 + cHdrs.length + pHdrs.length).fill("-").join("|") + "|";
+  const tfLabel = (tf) => (tf === "raw" ? "원본" : tf === "60" ? "1시간" : `${tf}분`);
   const lines = [
     `# ${symbol} ${ymd} 0DTE Greeks`,
-    `Frames: ${frames.length} | Spot: O ${mdNum(o)} / H ${mdNum(h)} / L ${mdNum(l)} / C ${mdNum(c)}`,
-    `Key: K=Strike, M=Mid, IV=%, D=Delta, G=Gamma, Th=Theta, V=Vega (c=Call, p=Put)`,
+    `TF: ${opts.tfs.map(tfLabel).join(", ")} | Frames: ${frames.length} | Spot: O ${mdNum(o)} / H ${mdNum(h)} / L ${mdNum(l)} / C ${mdNum(c)}`,
+    `Key: K=Strike, M=Mid, B/A=Bid/Ask, Spr%=Spread%, IV=%, D=Delta, G=Gamma, Th=Theta, V=Vega, Vol=Volume, OI=OpenInt (c=Call, p=Put)`,
     ""
   ];
-  for (const fr of frames) {
-    const nyD = new Date(nyNow((fr.ts || 0) * 1000));
-    const hhmm = `${pad(nyD.getUTCHours())}:${pad(nyD.getUTCMinutes())}`;
-    lines.push(`## ${hhmm} (Spot ${mdNum(fr.spot)})`);
-    lines.push(`|K|cM|cIV|cD|cG|cTh|cV|pM|pIV|pD|pG|pTh|pV|`);
-    lines.push(`|-|-|-|-|-|-|-|-|-|-|-|-|-|`);
-    if (Array.isArray(fr.rows) && fr.rows.length) {
-      const d = frameToData({ ...fr, symbol: fr.symbol || symbol, expiry: fr.expiry || ymd });
-      const T = yearsTo(d.date, d.nowMs || nyNow((fr.ts || 0) * 1000));
-      for (const K of d.strikes) {
-        const C = leg("C", d, K, T), P = leg("P", d, K, T);
-        lines.push(`|${K}|${mdNum(C.mid)}|${C.iv != null ? mdNum(C.iv * 100, 1) : ""}|${mdNum(C.delta.v, 3)}|${mdNum(C.gamma.v, 4)}|${mdNum(C.theta.v, 2)}|${mdNum(C.vega.v, 3)}|${mdNum(P.mid)}|${P.iv != null ? mdNum(P.iv * 100, 1) : ""}|${mdNum(P.delta.v, 3)}|${mdNum(P.gamma.v, 4)}|${mdNum(P.theta.v, 2)}|${mdNum(P.vega.v, 3)}|`);
+  const extractRow = (r, calc, itmProb) => {
+    const bid = r.bid, ask = r.ask;
+    const mid = r.mid != null ? r.mid : (bid != null && ask != null ? (bid + ask) / 2 : r.last);
+    const spr = bid != null && ask != null && ask > 0 ? ((ask - bid) / ask) * 100 : null;
+    const itm = r.itm_pct != null ? r.itm_pct : (itmProb != null ? itmProb * 100 : null);
+    const otm = r.otm_pct != null ? r.otm_pct : (itmProb != null ? (1 - itmProb) * 100 : null);
+    return {
+      mid, bid, ask, spr,
+      iv: calc ? calc.iv : r.iv,
+      delta: calc ? calc.delta.v : r.delta,
+      gamma: calc ? calc.gamma.v : r.gamma,
+      theta: calc ? calc.theta.v : r.theta,
+      vega: calc ? calc.vega.v : r.vega,
+      vol: r.volume, oi: r.oi, itm, otm
+    };
+  };
+  const multiTf = opts.tfs.length > 1;
+  for (const tf of opts.tfs) {
+    const tfFrames = resampleMdFrames(frames, tf);
+    if (multiTf) lines.push(`## [${tfLabel(tf)}] (${tfFrames.length} frames)`, "");
+    const hPrefix = multiTf ? "###" : "##";
+    for (const fr of tfFrames) {
+      const nyD = new Date(nyNow((fr.ts || 0) * 1000));
+      const hhmm = `${pad(nyD.getUTCHours())}:${pad(nyD.getUTCMinutes())}`;
+      lines.push(`${hPrefix} ${hhmm} (Spot ${mdNum(fr.spot)})`, hdrLine, sepLine);
+      if (Array.isArray(fr.rows) && fr.rows.length) {
+        const d = frameToData({ ...fr, symbol: fr.symbol || symbol, expiry: fr.expiry || ymd });
+        const T = yearsTo(d.date, d.nowMs || nyNow((fr.ts || 0) * 1000));
+        for (const K of d.strikes) {
+          const C = leg("C", d, K, T), P = leg("P", d, K, T);
+          const cObj = extractRow(C.row, C, C.itm), pObj = extractRow(P.row, P, P.itm);
+          const cVals = activeSpecs.flatMap((s) => s.get(cObj));
+          const pVals = activeSpecs.flatMap((s) => s.get(pObj));
+          lines.push(`|${K}|${cVals.join("|")}|${pVals.join("|")}|`);
+        }
+      } else if (Array.isArray(fr.chain) && fr.chain.length) {
+        const byK = new Map();
+        for (const r of fr.chain) {
+          if (!byK.has(r.strike)) byK.set(r.strike, {});
+          byK.get(r.strike)[r.cp] = r;
+        }
+        for (const K of [...byK.keys()].sort((a, b) => a - b)) {
+          const cObj = extractRow(byK.get(K).C || {}, null, null);
+          const pObj = extractRow(byK.get(K).P || {}, null, null);
+          const cVals = activeSpecs.flatMap((s) => s.get(cObj));
+          const pVals = activeSpecs.flatMap((s) => s.get(pObj));
+          lines.push(`|${K}|${cVals.join("|")}|${pVals.join("|")}|`);
+        }
       }
-    } else if (Array.isArray(fr.chain) && fr.chain.length) {
-      const byK = new Map();
-      for (const r of fr.chain) {
-        if (!byK.has(r.strike)) byK.set(r.strike, {});
-        byK.get(r.strike)[r.cp] = r;
-      }
-      for (const K of [...byK.keys()].sort((a, b) => a - b)) {
-        const C = byK.get(K).C || {}, P = byK.get(K).P || {};
-        const ivFmt = (v) => (v == null ? "" : mdNum(v > 3 ? v : v * 100, 1));
-        lines.push(`|${K}|${mdNum(C.mid)}|${ivFmt(C.iv)}|${mdNum(C.delta, 3)}|${mdNum(C.gamma, 4)}|${mdNum(C.theta, 2)}|${mdNum(C.vega, 3)}|${mdNum(P.mid)}|${ivFmt(P.iv)}|${mdNum(P.delta, 3)}|${mdNum(P.gamma, 4)}|${mdNum(P.theta, 2)}|${mdNum(P.vega, 3)}|`);
-      }
+      lines.push("");
     }
-    lines.push("");
   }
   return lines.join("\n");
 }
 async function exportGreeksMd(targetYmd = null, btnEl = null) {
   const sym = state.symbol || "SPX";
+  const opts = getMdOpts();
+  const tfTag = opts.tfs.length === 1 && opts.tfs[0] === "raw" ? "" : "_" + opts.tfs.map((t) => (t === "raw" ? "raw" : t + "m")).join("-");
   const origTxt = btnEl ? btnEl.textContent : "";
   if (btnEl) { btnEl.disabled = true; btnEl.textContent = "⏳ 생성 중…"; }
   try {
     // 1) 이미 리플레이 아카이브로 로드된 날짜면 즉시 변환
     if (targetYmd && state.repMode === "archive" && state.archiveFrames && $("repDate")?.value === targetYmd) {
-      downloadText(`${sym}_${targetYmd}_greeks.md`, framesToMarkdown(sym, targetYmd, state.archiveFrames));
+      downloadText(`${sym}_${targetYmd}${tfTag}_greeks.md`, framesToMarkdown(sym, targetYmd, state.archiveFrames, opts));
       if (btnEl) btnEl.textContent = "✅ 저장됨";
       return;
     }
@@ -1050,6 +1137,13 @@ async function exportGreeksMd(targetYmd = null, btnEl = null) {
       }
     } catch (e) { /* fallback to local API */ }
     if (entry) {
+      const jRes = await fetch("./data/" + entry.file, { cache: "no-store" });
+      if (jRes.ok) {
+        const payload = await jRes.json();
+        downloadText(`${sym}_${entry.ymd}${tfTag}_greeks.md`, framesToMarkdown(sym, entry.ymd, payload.frames || [], opts));
+        if (btnEl) btnEl.textContent = "✅ 저장됨";
+        return;
+      }
       if (entry.md) {
         const mdRes = await fetch("./data/" + entry.md, { cache: "no-store" });
         if (mdRes.ok) {
@@ -1057,13 +1151,6 @@ async function exportGreeksMd(targetYmd = null, btnEl = null) {
           if (btnEl) btnEl.textContent = "✅ 저장됨";
           return;
         }
-      }
-      const jRes = await fetch("./data/" + entry.file, { cache: "no-store" });
-      if (jRes.ok) {
-        const payload = await jRes.json();
-        downloadText(`${sym}_${entry.ymd}_greeks.md`, framesToMarkdown(sym, entry.ymd, payload.frames || []));
-        if (btnEl) btnEl.textContent = "✅ 저장됨";
-        return;
       }
     }
     // 3) 로컬 서버 DB(history.db) 폴백
@@ -1077,7 +1164,7 @@ async function exportGreeksMd(targetYmd = null, btnEl = null) {
       const fr = (await api("/api/history/frame?id=" + p.id)).frame;
       if (fr) frames.push(fr);
     }
-    downloadText(`${sym}_${pick.ymd}_greeks.md`, framesToMarkdown(sym, pick.ymd, frames));
+    downloadText(`${sym}_${pick.ymd}${tfTag}_greeks.md`, framesToMarkdown(sym, pick.ymd, frames, opts));
     if (btnEl) btnEl.textContent = "✅ 저장됨";
   } catch (e) {
     alert("마크다운 저장 실패: " + (e.message || e));
@@ -1086,7 +1173,20 @@ async function exportGreeksMd(targetYmd = null, btnEl = null) {
     if (btnEl) setTimeout(() => { btnEl.textContent = origTxt; btnEl.disabled = false; }, 1400);
   }
 }
+syncMdOptsUI();
+if ($("mdTfOpts")) $("mdTfOpts").onchange = saveMdOpts;
+if ($("mdColOpts")) $("mdColOpts").onchange = saveMdOpts;
+if ($("btnMdOpts")) $("btnMdOpts").onclick = (e) => {
+  e.stopPropagation();
+  $("mdOptMenu")?.classList.toggle("hidden");
+};
+if ($("mdOptMenu")) $("mdOptMenu").onclick = (e) => e.stopPropagation();
+document.addEventListener("click", () => $("mdOptMenu")?.classList.add("hidden"));
 if ($("exportPrevMd")) $("exportPrevMd").onclick = () => exportGreeksMd(null, $("exportPrevMd"));
+if ($("btnMdExportNow")) $("btnMdExportNow").onclick = () => {
+  $("mdOptMenu")?.classList.add("hidden");
+  exportGreeksMd(null, $("exportPrevMd"));
+};
 if ($("exportDayMd")) $("exportDayMd").onclick = () => {
   const ymd = $("repDate")?.value;
   if (!ymd) return alert("내보낼 날짜 기록이 없습니다.");

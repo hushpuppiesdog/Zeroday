@@ -1381,3 +1381,19 @@ body.lite .ai-fab, body.lite .brand-mark { background: var(--blue) !important; }
 .tv-loading small { color: var(--muted); font-size: 11px; }
 .lite-row { display: flex !important; gap: 8px; align-items: flex-start; margin-top: 10px; line-height: 1.4; cursor: pointer; }
 .lite-row input { width: auto !important; margin-top: 2px; }
+
+/* MD Export Options Popover */
+.md-export-wrap { position: relative; display: inline-flex; align-items: center; gap: 3px; }
+.md-opt-btn { padding: 0 7px !important; min-width: 28px; }
+.md-opt-menu {
+  position: absolute; top: calc(100% + 6px); right: 0; z-index: 90;
+  width: 270px; padding: 12px; border-radius: 12px;
+  background: var(--card, #181d27); border: 1px solid var(--border, #2a3242);
+  box-shadow: 0 12px 32px rgba(0,0,0,0.45); color: var(--text, #e6edf7);
+  font-size: 12px;
+}
+.md-opt-title { font-weight: 700; font-size: 13px; margin-bottom: 8px; }
+.md-opt-sec { font-size: 11px; color: var(--muted, #8b97ab); margin: 8px 0 4px; font-weight: 600; }
+.md-opt-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; }
+.md-opt-grid label { display: flex; align-items: center; gap: 5px; cursor: pointer; user-select: none; white-space: nowrap; }
+.md-opt-grid input[type="checkbox"] { accent-color: #3b82f6; cursor: pointer; }

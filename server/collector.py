@@ -121,7 +121,7 @@ def frames_to_markdown(symbol, ymd, frames):
     lines = [
         f"# {symbol} {ymd} 0DTE Greeks",
         f"Frames: {len(frames)} | Spot: O {_md_num(o_sp)} / H {_md_num(h_sp)} / L {_md_num(l_sp)} / C {_md_num(c_sp)}",
-        "Key: K=Strike, M=Mid, IV=%, D=Delta, G=Gamma, Th=Theta, V=Vega (c=Call, p=Put)",
+        "Key: K=Strike, M=Mid, Spr%=Spread%, IV=%, D=Delta, G=Gamma, Th=Theta, V=Vega, Vol=Volume, OI=OpenInt (c=Call, p=Put)",
         "",
     ]
     for fr in frames:
@@ -135,8 +135,8 @@ def frames_to_markdown(symbol, ymd, frames):
         except Exception:
             T = 1.0 / 365.0
         lines.append(f"## {ny_dt.strftime('%H:%M')} (Spot {_md_num(sp)})")
-        lines.append("|K|cM|cIV|cD|cG|cTh|cV|pM|pIV|pD|pG|pTh|pV|")
-        lines.append("|-|-|-|-|-|-|-|-|-|-|-|-|-|")
+        lines.append("|K|cM|cSpr%|cIV|cD|cG|cTh|cV|cVol|cOI|pM|pSpr%|pIV|pD|pG|pTh|pV|pVol|pOI|")
+        lines.append("|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|")
         by_k = {}
         if fr.get("rows"):
             for r in fr["rows"]:
@@ -147,6 +147,7 @@ def frames_to_markdown(symbol, ymd, frames):
                 strike = int(sym_s[-8:]) / 1000.0
                 bid, ask, last = r.get("bid"), r.get("ask"), r.get("last")
                 mid = (bid + ask) / 2.0 if (bid is not None and ask is not None) else last
+                spr = ((ask - bid) / ask * 100.0) if (bid is not None and ask is not None and ask > 0) else None
                 iv = r.get("iv")
                 if iv is not None and iv > 3:
                     iv = iv / 100.0
@@ -155,23 +156,30 @@ def frames_to_markdown(symbol, ymd, frames):
                 calc = _bs_greeks(cp, sp, strike, T, iv) if (iv and sp) else {}
                 by_k.setdefault(strike, {})[cp] = {
                     "mid": mid,
+                    "spr": spr,
                     "iv": iv,
                     "delta": r.get("delta") if r.get("delta") is not None else calc.get("delta"),
                     "gamma": r.get("gamma") if r.get("gamma") is not None else calc.get("gamma"),
                     "theta": r.get("theta") if r.get("theta") is not None else calc.get("theta"),
                     "vega": r.get("vega") if r.get("vega") is not None else calc.get("vega"),
+                    "volume": r.get("volume"),
+                    "oi": r.get("oi"),
                 }
         elif fr.get("chain"):
             for r in fr["chain"]:
-                by_k.setdefault(r.get("strike", 0), {})[r.get("cp", "")] = r
+                bid, ask = r.get("bid"), r.get("ask")
+                spr = ((ask - bid) / ask * 100.0) if (bid is not None and ask is not None and ask > 0) else None
+                r_copy = dict(r)
+                r_copy["spr"] = spr
+                by_k.setdefault(r.get("strike", 0), {})[r.get("cp", "")] = r_copy
         for k in sorted(by_k.keys()):
             C = by_k[k].get("C", {})
             P = by_k[k].get("P", {})
             iv_pct = lambda v: _md_num(v if (v is not None and v > 3) else (v * 100.0 if v is not None else None), 1)
             k_str = _md_num(k, 2)
             lines.append(
-                f"|{k_str}|{_md_num(C.get('mid'))}|{iv_pct(C.get('iv'))}|{_md_num(C.get('delta'),3)}|{_md_num(C.get('gamma'),4)}|{_md_num(C.get('theta'),2)}|{_md_num(C.get('vega'),3)}"
-                f"|{_md_num(P.get('mid'))}|{iv_pct(P.get('iv'))}|{_md_num(P.get('delta'),3)}|{_md_num(P.get('gamma'),4)}|{_md_num(P.get('theta'),2)}|{_md_num(P.get('vega'),3)}|"
+                f"|{k_str}|{_md_num(C.get('mid'))}|{_md_num(C.get('spr'),1)}|{iv_pct(C.get('iv'))}|{_md_num(C.get('delta'),3)}|{_md_num(C.get('gamma'),4)}|{_md_num(C.get('theta'),2)}|{_md_num(C.get('vega'),3)}|{_md_num(C.get('volume'),0)}|{_md_num(C.get('oi'),0)}"
+                f"|{_md_num(P.get('mid'))}|{_md_num(P.get('spr'),1)}|{iv_pct(P.get('iv'))}|{_md_num(P.get('delta'),3)}|{_md_num(P.get('gamma'),4)}|{_md_num(P.get('theta'),2)}|{_md_num(P.get('vega'),3)}|{_md_num(P.get('volume'),0)}|{_md_num(P.get('oi'),0)}|"
             )
         lines.append("")
     return "\n".join(lines)

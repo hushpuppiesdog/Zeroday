@@ -100,7 +100,37 @@
       <button data-layout="chain" type="button" title="옵션 체인만 크게">▦ 체인만</button>
     </div>
     <button id="exportChainCsv" class="outline" type="button" title="현재 화면의 체인 및 그릭스를 CSV로 내보내기">📥 CSV</button>
-    <button id="exportPrevMd" class="outline" type="button" title="전일(최신) 그릭스(델타·감마·세타·베가·IV)를 마크다운(.md)으로 저장">📥 전일 MD</button>
+    <div class="md-export-wrap">
+      <button id="exportPrevMd" class="outline" type="button" title="전일(최신) 그릭스·IV·거래량·스프레드를 마크다운(.md)으로 저장">📥 전일 MD</button>
+      <button id="btnMdOpts" class="outline md-opt-btn" type="button" title="MD 내보내기 타임프레임 및 포함 지표 설정">⚙</button>
+      <div id="mdOptMenu" class="md-opt-menu hidden">
+        <div class="md-opt-title">MD 내보내기 설정</div>
+        <div class="md-opt-sec">타임프레임 (복수 선택 가능)</div>
+        <div class="md-opt-grid" id="mdTfOpts">
+          <label><input type="checkbox" value="raw" checked> 원본(전체)</label>
+          <label><input type="checkbox" value="1"> 1분</label>
+          <label><input type="checkbox" value="5"> 5분</label>
+          <label><input type="checkbox" value="15"> 15분</label>
+          <label><input type="checkbox" value="30"> 30분</label>
+          <label><input type="checkbox" value="60"> 1시간</label>
+        </div>
+        <div class="md-opt-sec">포함 지표</div>
+        <div class="md-opt-grid" id="mdColOpts">
+          <label><input type="checkbox" value="mid" checked> 중간가(Mid)</label>
+          <label><input type="checkbox" value="ba"> 매수/매도(B/A)</label>
+          <label><input type="checkbox" value="spr" checked> 스프레드%</label>
+          <label><input type="checkbox" value="iv" checked> IV%</label>
+          <label><input type="checkbox" value="delta" checked> 델타(Δ)</label>
+          <label><input type="checkbox" value="gamma" checked> 감마(Γ)</label>
+          <label><input type="checkbox" value="theta" checked> 세타(Θ)</label>
+          <label><input type="checkbox" value="vega" checked> 베가(V)</label>
+          <label><input type="checkbox" value="vol" checked> 거래량(Vol)</label>
+          <label><input type="checkbox" value="oi" checked> 미결제(OI)</label>
+          <label><input type="checkbox" value="itm"> ITM/OTM%</label>
+        </div>
+        <button id="btnMdExportNow" class="outline accent" type="button" style="width:100%;margin-top:8px">📥 이 설정으로 전일 MD 저장</button>
+      </div>
+    </div>
   </div>
 
   <div class="market-status">
@@ -175,7 +205,9 @@
             <button data-tf="M1" class="active" type="button">1분</button>
             <button data-tf="M5" type="button">5분</button>
             <button data-tf="M15" type="button">15분</button>
+            <button data-tf="M30" type="button">30분</button>
             <button data-tf="M60" type="button">1시간</button>
+            <button data-tf="D" type="button">일봉</button>
           </div>
           <span id="barStat"></span>
         </div>

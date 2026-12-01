@@ -454,7 +454,7 @@ class WebullProvider:
                 target = "^NDX"
             elif symbol in ("RUT", "RUTW"):
                 target = "^RUT"
-            span_map = {"M1": ("1m", "1d"), "M5": ("5m", "1d"), "M15": ("15m", "5d"), "M60": ("60m", "1mo")}
+            span_map = {"M1": ("1m", "1d"), "M5": ("5m", "1d"), "M15": ("15m", "5d"), "M30": ("30m", "5d"), "M60": ("60m", "1mo"), "D": ("1d", "6mo")}
             ivl, rng = span_map.get(timespan, ("1m", "1d"))
             url = f"https://query1.finance.yahoo.com/v8/finance/chart/{target}?interval={ivl}&range={rng}"
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
