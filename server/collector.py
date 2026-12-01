@@ -55,6 +55,128 @@ def ny_ymd(ts=None):
     return ny_now(ts).strftime("%Y-%m-%d")
 
 
+def _bs_greeks(cp, S, K, T, v, r=0.045):
+    sq = math.sqrt(T)
+    if v <= 1e-6 or sq <= 0 or S <= 0 or K <= 0:
+        return {}
+    d1 = (math.log(S / K) + (r + 0.5 * v * v) * T) / (v * sq)
+    d2 = d1 - v * sq
+    cdf = lambda x: 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
+    pdf = math.exp(-0.5 * d1 * d1) / math.sqrt(2.0 * math.pi)
+    disc = math.exp(-r * T)
+    if cp == "C":
+        delta = cdf(d1)
+        theta = (-S * pdf * v / (2.0 * sq) - r * K * disc * cdf(d2)) / 365.0
+    else:
+        delta = cdf(d1) - 1.0
+        theta = (-S * pdf * v / (2.0 * sq) + r * K * disc * cdf(-d2)) / 365.0
+    gamma = pdf / (S * v * sq)
+    vega = S * pdf * sq / 100.0
+    return {"delta": delta, "gamma": gamma, "theta": theta, "vega": vega}
+
+
+def _implied_vol(cp, S, K, T, price, r=0.045):
+    if not price or price <= 0 or S <= 0 or K <= 0 or T <= 0:
+        return None
+    disc = math.exp(-r * T)
+    intrinsic = max(0.0, (S - K * disc) if cp == "C" else (K * disc - S))
+    if price <= intrinsic + 1e-4:
+        return None
+    cdf = lambda x: 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
+    sq = math.sqrt(T)
+    lo, hi = 0.01, 5.0
+    for _ in range(36):
+        mid_v = 0.5 * (lo + hi)
+        d1 = (math.log(S / K) + (r + 0.5 * mid_v * mid_v) * T) / (mid_v * sq)
+        d2 = d1 - mid_v * sq
+        val = (S * cdf(d1) - K * disc * cdf(d2)) if cp == "C" else (K * disc * cdf(-d2) - S * cdf(-d1))
+        if val > price:
+            hi = mid_v
+        else:
+            lo = mid_v
+    return 0.5 * (lo + hi)
+
+
+def _md_num(v, dec=2):
+    if v is None:
+        return ""
+    try:
+        fv = float(v)
+        if not math.isfinite(fv):
+            return ""
+        s = f"{fv:.{dec}f}".rstrip("0").rstrip(".")
+        return "0" if s in ("-0", "") else s
+    except Exception:
+        return ""
+
+
+def frames_to_markdown(symbol, ymd, frames):
+    if not frames:
+        return f"# {symbol} {ymd} 0DTE Greeks\n(데이터 없음)\n"
+    spots = [fr.get("spot") for fr in frames if fr.get("spot") is not None]
+    o_sp = spots[0] if spots else 0
+    c_sp = spots[-1] if spots else 0
+    h_sp = max(spots) if spots else 0
+    l_sp = min(spots) if spots else 0
+    lines = [
+        f"# {symbol} {ymd} 0DTE Greeks",
+        f"Frames: {len(frames)} | Spot: O {_md_num(o_sp)} / H {_md_num(h_sp)} / L {_md_num(l_sp)} / C {_md_num(c_sp)}",
+        "Key: K=Strike, M=Mid, IV=%, D=Delta, G=Gamma, Th=Theta, V=Vega (c=Call, p=Put)",
+        "",
+    ]
+    for fr in frames:
+        ts = fr.get("ts", 0)
+        ny_dt = ny_now(ts)
+        sp = fr.get("spot", 0)
+        exp_ymd = fr.get("expiry") or ymd
+        try:
+            exp_dt = dt.datetime.strptime(exp_ymd, "%Y-%m-%d").replace(hour=16, minute=0, second=0)
+            T = max((exp_dt - ny_dt).total_seconds(), 60.0) / (365.0 * 86400.0)
+        except Exception:
+            T = 1.0 / 365.0
+        lines.append(f"## {ny_dt.strftime('%H:%M')} (Spot {_md_num(sp)})")
+        lines.append("|K|cM|cIV|cD|cG|cTh|cV|pM|pIV|pD|pG|pTh|pV|")
+        lines.append("|-|-|-|-|-|-|-|-|-|-|-|-|-|")
+        by_k = {}
+        if fr.get("rows"):
+            for r in fr["rows"]:
+                sym_s = r.get("symbol", "")
+                if len(sym_s) < 15:
+                    continue
+                cp = sym_s[-9]
+                strike = int(sym_s[-8:]) / 1000.0
+                bid, ask, last = r.get("bid"), r.get("ask"), r.get("last")
+                mid = (bid + ask) / 2.0 if (bid is not None and ask is not None) else last
+                iv = r.get("iv")
+                if iv is not None and iv > 3:
+                    iv = iv / 100.0
+                if iv is None and mid and sp:
+                    iv = _implied_vol(cp, sp, strike, T, mid)
+                calc = _bs_greeks(cp, sp, strike, T, iv) if (iv and sp) else {}
+                by_k.setdefault(strike, {})[cp] = {
+                    "mid": mid,
+                    "iv": iv,
+                    "delta": r.get("delta") if r.get("delta") is not None else calc.get("delta"),
+                    "gamma": r.get("gamma") if r.get("gamma") is not None else calc.get("gamma"),
+                    "theta": r.get("theta") if r.get("theta") is not None else calc.get("theta"),
+                    "vega": r.get("vega") if r.get("vega") is not None else calc.get("vega"),
+                }
+        elif fr.get("chain"):
+            for r in fr["chain"]:
+                by_k.setdefault(r.get("strike", 0), {})[r.get("cp", "")] = r
+        for k in sorted(by_k.keys()):
+            C = by_k[k].get("C", {})
+            P = by_k[k].get("P", {})
+            iv_pct = lambda v: _md_num(v if (v is not None and v > 3) else (v * 100.0 if v is not None else None), 1)
+            k_str = _md_num(k, 2)
+            lines.append(
+                f"|{k_str}|{_md_num(C.get('mid'))}|{iv_pct(C.get('iv'))}|{_md_num(C.get('delta'),3)}|{_md_num(C.get('gamma'),4)}|{_md_num(C.get('theta'),2)}|{_md_num(C.get('vega'),3)}"
+                f"|{_md_num(P.get('mid'))}|{iv_pct(P.get('iv'))}|{_md_num(P.get('delta'),3)}|{_md_num(P.get('gamma'),4)}|{_md_num(P.get('theta'),2)}|{_md_num(P.get('vega'),3)}|"
+            )
+        lines.append("")
+    return "\n".join(lines)
+
+
 def frames_to_csv(frames):
     buf = io.StringIO()
     w = csv.writer(buf)
@@ -165,14 +287,19 @@ def run_collection(symbols=None, ymd=None):
 
         j_rel = f"{sym}/{ymd}.json"
         c_rel = f"{sym}/{ymd}.csv"
+        m_rel = f"{sym}/{ymd}.md"
         j_full = os.path.join(DATA_DIR, j_rel)
         c_full = os.path.join(DATA_DIR, c_rel)
+        m_full = os.path.join(DATA_DIR, m_rel)
 
         with open(j_full, "w", encoding="utf-8") as f:
             json.dump({"symbol": sym, "ymd": ymd, "frames": frames}, f, ensure_ascii=False, separators=(",", ":"))
 
         with open(c_full, "wb") as f:
             f.write(frames_to_csv(frames))
+
+        with open(m_full, "w", encoding="utf-8") as f:
+            f.write(frames_to_markdown(sym, ymd, frames))
 
         spots = [fr.get("spot", 0) for fr in frames if fr.get("spot")]
         low_sp = min(spots) if spots else 0
@@ -186,14 +313,15 @@ def run_collection(symbols=None, ymd=None):
             "spot_low": round(low_sp, 2),
             "spot_high": round(high_sp, 2),
             "file": j_rel,
-            "csv": c_rel
+            "csv": c_rel,
+            "md": m_rel
         })
         existing.sort(key=lambda x: x["ymd"], reverse=True)
         if "symbols" not in index:
             index["symbols"] = {}
         index["symbols"][sym] = existing
         total_saved += 1
-        print(f"[{sym}] Saved {len(frames)} frames to {j_rel} and {c_rel}")
+        print(f"[{sym}] Saved {len(frames)} frames to {j_rel}, {c_rel}, and {m_rel}")
 
     index["updated_at"] = time.time()
     with open(index_path, "w", encoding="utf-8") as f:

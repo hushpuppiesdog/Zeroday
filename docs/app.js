@@ -979,13 +979,119 @@ function renderCompare() {
     <table><thead><tr><th>시점</th><th>시각</th><th>지수</th><th>옵션가</th><th>IV</th><th>델타</th><th>감마</th><th>세타</th><th>베가</th></tr></thead><tbody>${rowHtml("A (진입)", A, LA, "매도", entryPx)}${rowHtml("B (비교)", B, LB, "매수", exitPx)}</tbody></table>`;
 }
 
-// ---------- CSV, Folder & GitHub Sync
-function downloadCsv(filename, rows) {
-  const escCsv = (v) => { const s = v == null ? "" : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+// ---------- CSV, Markdown, Folder & GitHub Sync
+function downloadText(filename, text, mime = "text/markdown;charset=utf-8;") {
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob(["\ufeff" + rows.map((r) => r.map(escCsv).join(",")).join("\r\n")], { type: "text/csv;charset=utf-8;" }));
+  a.href = URL.createObjectURL(new Blob([text], { type: mime }));
   a.download = filename; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
+function downloadCsv(filename, rows) {
+  const escCsv = (v) => { const s = v == null ? "" : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  downloadText(filename, "\ufeff" + rows.map((r) => r.map(escCsv).join(",")).join("\r\n"), "text/csv;charset=utf-8;");
+}
+const mdNum = (v, d = 2) => (v == null || !isFinite(v) ? "" : String(Number(Number(v).toFixed(d))));
+function framesToMarkdown(symbol, ymd, frames) {
+  if (!frames || !frames.length) return `# ${symbol} ${ymd} 0DTE Greeks\n(데이터 없음)\n`;
+  const spots = frames.map((f) => f.spot).filter((v) => v != null && isFinite(v));
+  const o = spots[0], c = spots[spots.length - 1], h = Math.max(...spots), l = Math.min(...spots);
+  const lines = [
+    `# ${symbol} ${ymd} 0DTE Greeks`,
+    `Frames: ${frames.length} | Spot: O ${mdNum(o)} / H ${mdNum(h)} / L ${mdNum(l)} / C ${mdNum(c)}`,
+    `Key: K=Strike, M=Mid, IV=%, D=Delta, G=Gamma, Th=Theta, V=Vega (c=Call, p=Put)`,
+    ""
+  ];
+  for (const fr of frames) {
+    const nyD = new Date(nyNow((fr.ts || 0) * 1000));
+    const hhmm = `${pad(nyD.getUTCHours())}:${pad(nyD.getUTCMinutes())}`;
+    lines.push(`## ${hhmm} (Spot ${mdNum(fr.spot)})`);
+    lines.push(`|K|cM|cIV|cD|cG|cTh|cV|pM|pIV|pD|pG|pTh|pV|`);
+    lines.push(`|-|-|-|-|-|-|-|-|-|-|-|-|-|`);
+    if (Array.isArray(fr.rows) && fr.rows.length) {
+      const d = frameToData({ ...fr, symbol: fr.symbol || symbol, expiry: fr.expiry || ymd });
+      const T = yearsTo(d.date, d.nowMs || nyNow((fr.ts || 0) * 1000));
+      for (const K of d.strikes) {
+        const C = leg("C", d, K, T), P = leg("P", d, K, T);
+        lines.push(`|${K}|${mdNum(C.mid)}|${C.iv != null ? mdNum(C.iv * 100, 1) : ""}|${mdNum(C.delta.v, 3)}|${mdNum(C.gamma.v, 4)}|${mdNum(C.theta.v, 2)}|${mdNum(C.vega.v, 3)}|${mdNum(P.mid)}|${P.iv != null ? mdNum(P.iv * 100, 1) : ""}|${mdNum(P.delta.v, 3)}|${mdNum(P.gamma.v, 4)}|${mdNum(P.theta.v, 2)}|${mdNum(P.vega.v, 3)}|`);
+      }
+    } else if (Array.isArray(fr.chain) && fr.chain.length) {
+      const byK = new Map();
+      for (const r of fr.chain) {
+        if (!byK.has(r.strike)) byK.set(r.strike, {});
+        byK.get(r.strike)[r.cp] = r;
+      }
+      for (const K of [...byK.keys()].sort((a, b) => a - b)) {
+        const C = byK.get(K).C || {}, P = byK.get(K).P || {};
+        const ivFmt = (v) => (v == null ? "" : mdNum(v > 3 ? v : v * 100, 1));
+        lines.push(`|${K}|${mdNum(C.mid)}|${ivFmt(C.iv)}|${mdNum(C.delta, 3)}|${mdNum(C.gamma, 4)}|${mdNum(C.theta, 2)}|${mdNum(C.vega, 3)}|${mdNum(P.mid)}|${ivFmt(P.iv)}|${mdNum(P.delta, 3)}|${mdNum(P.gamma, 4)}|${mdNum(P.theta, 2)}|${mdNum(P.vega, 3)}|`);
+      }
+    }
+    lines.push("");
+  }
+  return lines.join("\n");
+}
+async function exportGreeksMd(targetYmd = null, btnEl = null) {
+  const sym = state.symbol || "SPX";
+  const origTxt = btnEl ? btnEl.textContent : "";
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = "⏳ 생성 중…"; }
+  try {
+    // 1) 이미 리플레이 아카이브로 로드된 날짜면 즉시 변환
+    if (targetYmd && state.repMode === "archive" && state.archiveFrames && $("repDate")?.value === targetYmd) {
+      downloadText(`${sym}_${targetYmd}_greeks.md`, framesToMarkdown(sym, targetYmd, state.archiveFrames));
+      if (btnEl) btnEl.textContent = "✅ 저장됨";
+      return;
+    }
+    // 2) GitHub Pages / 정적 아카이브(docs/data/index.json) 우선 조회 (어느 PC에서든 동작)
+    let entry = null;
+    try {
+      const idxRes = await fetch("./data/index.json", { cache: "no-store" });
+      if (idxRes.ok) {
+        const list = ((await idxRes.json()).symbols || {})[sym] || [];
+        entry = targetYmd ? list.find((e) => e.ymd === targetYmd) : list[0];
+      }
+    } catch (e) { /* fallback to local API */ }
+    if (entry) {
+      if (entry.md) {
+        const mdRes = await fetch("./data/" + entry.md, { cache: "no-store" });
+        if (mdRes.ok) {
+          downloadText(`${sym}_${entry.ymd}_greeks.md`, await mdRes.text());
+          if (btnEl) btnEl.textContent = "✅ 저장됨";
+          return;
+        }
+      }
+      const jRes = await fetch("./data/" + entry.file, { cache: "no-store" });
+      if (jRes.ok) {
+        const payload = await jRes.json();
+        downloadText(`${sym}_${entry.ymd}_greeks.md`, framesToMarkdown(sym, entry.ymd, payload.frames || []));
+        if (btnEl) btnEl.textContent = "✅ 저장됨";
+        return;
+      }
+    }
+    // 3) 로컬 서버 DB(history.db) 폴백
+    const datesRes = await api("/api/history/dates?symbol=" + encodeURIComponent(sym));
+    const dates = datesRes.dates || [];
+    const pick = targetYmd ? dates.find((d) => d.ymd === targetYmd) : dates[0];
+    if (!pick) throw new Error(`${sym}의 저장된 과거 기록이 없습니다.`);
+    const pts = (await api(`/api/history?symbol=${encodeURIComponent(sym)}&ymd=${encodeURIComponent(pick.ymd)}`)).points || [];
+    const frames = [];
+    for (const p of pts) {
+      const fr = (await api("/api/history/frame?id=" + p.id)).frame;
+      if (fr) frames.push(fr);
+    }
+    downloadText(`${sym}_${pick.ymd}_greeks.md`, framesToMarkdown(sym, pick.ymd, frames));
+    if (btnEl) btnEl.textContent = "✅ 저장됨";
+  } catch (e) {
+    alert("마크다운 저장 실패: " + (e.message || e));
+    if (btnEl) btnEl.textContent = origTxt;
+  } finally {
+    if (btnEl) setTimeout(() => { btnEl.textContent = origTxt; btnEl.disabled = false; }, 1400);
+  }
+}
+if ($("exportPrevMd")) $("exportPrevMd").onclick = () => exportGreeksMd(null, $("exportPrevMd"));
+if ($("exportDayMd")) $("exportDayMd").onclick = () => {
+  const ymd = $("repDate")?.value;
+  if (!ymd) return alert("내보낼 날짜 기록이 없습니다.");
+  exportGreeksMd(ymd, $("exportDayMd"));
+};
 $("exportChainCsv").onclick = () => {
   const d = activeData(); if (!d) return alert("아직 체인 데이터가 없습니다.");
   const T = yearsTo(d.date, d.nowMs || nyNow());

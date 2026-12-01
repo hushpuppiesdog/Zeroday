@@ -205,4 +205,18 @@ Zeroday/
 
 ---
 
+## 2026-12-01 21:40 KST — 전일 그릭스 원클릭 마크다운(`.md`) 저장 기능 추가
+- **AI / 모델:** Antigravity (Gemini 4 Neon)
+- **요청 요약:** 어느 컴퓨터에서든 버튼 1번으로 전일(최신) 옵션 그릭스(델타·감마·세타·베가·IV 등)를 데이터 손실 없이 깔끔하고 가벼운 마크다운(`.md`)으로 저장하는 기능 추가.
+- **변경 파일:**
+  - `docs/index.html`: 상단 컨트롤바 `📥 전일 MD` 버튼 및 리플레이 `⋯ 데이터` 메뉴 `📥 선택일 MD` 버튼 추가.
+  - `docs/app.js`: `framesToMarkdown`, `exportGreeksMd`, `downloadText` 추가. 로컬 서버 없이도 GitHub Pages(`docs/data/index.json`)에서 최신 전일 데이터를 불러와 `rows`/`chain` 양쪽 포맷 모두 Black-Scholes 그릭스 계산 후 콜·풋 병렬 컴팩트 표(`.md`)로 즉시 다운로드(로컬 DB 폴백 지원).
+  - `server/collector.py`: `frames_to_markdown` 및 Black-Scholes 헬퍼 추가. GitHub Actions(`daily_collect.yml`)·`FETCH_TODAY.bat` 수집 시 `docs/data/<종목>/<날짜>.md` 자동 생성 및 `index.json`에 `"md"` 경로 기록.
+- **검증 결과:**
+  - `node --check docs/app.js` 통과, `python -m py_compile server/collector.py` 통과.
+  - `SPX 2026-11-27` (75프레임 전체) 변환 테스트: 230.8 KB JSON → 92.8 KB MD (~60% 절감, 전체 시점·행사가·그릭스 유지).
+  - `SPY 2026-11-27` (79프레임 전체) 변환 테스트: 280.1 KB JSON → 56.8 KB MD (~80% 절감).
+
+---
+
 *본 문서는 사용자의 요청에 따라 전체 대화 내역과 시스템 설계, 알고리즘, 트러블슈팅을 집대성하여 생성되었습니다.*
