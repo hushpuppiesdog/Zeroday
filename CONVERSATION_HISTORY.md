@@ -2,8 +2,7 @@
 
 > **작성 일시:** 2026-11-16  
 > **프로젝트 저장소:** [https://github.com/hushpuppiesdog/Zeroday](https://github.com/hushpuppiesdog/Zeroday)  
-> **작업 디렉토리:** `(local-path)`  
-> **문서 저장 위치:** 사용자 문서 폴더 (`(local-path)`) 및 프로젝트 루트 (`CONVERSATION_HISTORY.md`)
+> **문서 위치:** 프로젝트 루트 (`CONVERSATION_HISTORY.md`)
 
 ---
 
@@ -54,7 +53,7 @@ Webull OpenAPI(공식 파이썬 SDK)와 TradingView Lightweight Charts를 기반
     3. **원클릭 외부 링크:** 실시간 TradingView 차트 새 탭 열기 버튼 제공.
 
 ### [대화 5단계] 과거 데이터 저장 및 저점-고점 비교 분석 (Replay)
-- **사용자 요청:** "과거의 데이터를 저장해서 지수는 이렇게 흘렀는데 이때 옵션 그릭스는 얼마였고 고점에서는 얼마더라 이렇게 나타내려면 어캐해야해? 나 저능아야 알아서 다 해줘."
+- **사용자 요청:** 과거 지수 흐름과 당시 옵션 그릭스·고점 대비 수익률을 저장하고 비교 분석할 수 있도록 구현 요청.
 - **구현 내용:**
   - SQLite WAL(Write-Ahead Logging) 모드를 적용한 백그라운드 레코더(`history_recorder.py`) 구축.
   - 장중 1분 주기로 기초자산 스팟, 옵션 전 체인 스냅샷, 그릭스 자동 수집 및 로컬 DB(`history.db`) 저장.
