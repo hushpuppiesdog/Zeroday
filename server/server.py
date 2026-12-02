@@ -774,12 +774,19 @@ def start_background_recorder(symbols, interval=15):
 
     def loop():
         while True:
+            ny = ny_now()
+            mins = ny.hour * 60 + ny.minute
+            if not is_market_day(ny.strftime("%Y-%m-%d")) or mins < 9 * 60 + 30 or mins >= 16 * 60:
+                time.sleep(60)
+                continue
             for name in symbols:
                 try:
                     spot, ymd = PROVIDER.underlying(name), ny_ymd()
                     root, step = special.get(name, (name, 1 if spot < 600 else 5))
                     atm, exp = round(spot / step) * step, ymd.replace("-", "")[2:]
-                    syms = [f"{root}{exp}{cp}{(atm + i * step) * 1000:08d}" for i in range(-12, 13) for cp in ("C", "P")]
+                    # SPX만 ±70pt(5pt 격자 → 양옆 14개). 그 외는 기존 ±12칸.
+                    half = 14 if name in ("SPX", "SPXW") else 12
+                    syms = [f"{root}{exp}{cp}{(atm + i * step) * 1000:08d}" for i in range(-half, half + 1) for cp in ("C", "P")]
                     STORE.record(name, ymd, spot, "bg-recorder", PROVIDER.snapshots(syms), ymd=ymd, min_interval=interval - 1)
                 except Exception:  # noqa: BLE001
                     pass
