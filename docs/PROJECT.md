@@ -14,7 +14,8 @@
 | --- | --- | --- | --- | --- |
 | F-001 | Webull 실시간 옵션 체인·그릭스 서버 및 자동 녹화 | `server/server.py`, `server/collector.py` | OPRA 시세 폴링·핫캐시·로컬 SQLite(`server/history.db`) 녹화 | 미검증 |
 | F-002 | GitHub Pages 대시보드·리플레이·MD 내보내기 | `docs/index.html`, `docs/app.js`, `docs/style.css` | 차트·어드바이저·그릭스 체인·과거 리플레이·전일 그릭스 Markdown 내보내기 | 미검증 |
-| F-003 | GitHub Actions 일일 자동 수집 | `.github/workflows/daily_collect.yml` | 평일 미 장 마감 후 `docs/data/` 자동 수집·커밋·푸시 | 미검증 |
+| F-003 | GitHub Actions 일일 자동 수집 | `.github/workflows/daily_collect.yml` | 평일 미 장 마감 후 `docs/data/` 자동 수집·커밋·푸시 | 실패 (MOCK 데이터, DEV_LOG ERR-001) |
+| F-004 | 전일 0DTE Markdown 로컬 수집 (매일 10:00) | `server/eod_collect.py`, `EOD_COLLECT.bat`, 작업 스케줄러 `Zeroday EOD Markdown` | Webull 과거 5분봉 → `local_archive/<종목>/<날짜>.md` (Git 제외, 이 PC 전용) | 통과 (2026-12-02) |
 
 ## 3. 디자인
 
@@ -31,6 +32,7 @@
 - `.github/workflows/`: 일일 자동 수집 워크플로
 - `Basic/`: 기존 개발원칙·대화내역·트러블슈터(보존)
 - `conf/`: 설정 파일
+- `local_archive/`: 전일 0DTE Markdown·원본 봉·수집 로그 (Git 제외, 이 PC 전용)
 - 루트: `README.md`, `CONVERSATION_HISTORY.md`(보존), `*.bat`, `AGENTS.md`, `CLAUDE.md`
 - 기존 참고·이력 문서(보존): `Basic/개발원칙.md`, `Basic/대화내역.md`, `Basic/주요 오류 및 TroubleShooter.md`, `CONVERSATION_HISTORY.md`
 - 이동·삭제 금지 대상: `server/`, `docs/index.html`, `docs/app.js`, `docs/style.css`, `docs/data/`, `.github/`, `Basic/`, `CONVERSATION_HISTORY.md`

@@ -11,6 +11,7 @@ API 키와 녹화 DB(`server/history.db`)는 내 PC에만 있고 GitHub에는 �
 ## 가장 쉬운 실행 방법 (더블클릭 1번)
 - **가짜 데이터로 테스트:** [`START_MOCK.bat`](START_MOCK.bat) 더블클릭 → 브라우저 자동 실행 (`http://127.0.0.1:8791/`)
 - **실제 Webull 실시간 연결:** [`START_WEBULL.bat`](START_WEBULL.bat) 더블클릭 → 처음 1번만 `server/.env` 메모장에 API 키 입력 & 저장 → 자동 실행
+- **전일 0DTE Markdown (이 PC에만 저장):** 작업 스케줄러가 화~토 10:00에 [`EOD_COLLECT.bat`](EOD_COLLECT.bat) 자동 실행 → `local_archive/SPX·SPY/<날짜>.md` (Webull 과거 5분봉 체결가, Git 제외). 특정 날짜: `EOD_COLLECT.bat --date 2026-12-01`
 - **오늘 데이터 1클릭 수집:** [`FETCH_TODAY.bat`](FETCH_TODAY.bat) 더블클릭 → 오늘 장 전체 데이터를 즉시 수집하여 `docs/data/`에 저장
 
 ## 🤖 컴퓨터를 꺼둬도 되는 자동 수집 (GitHub Actions)

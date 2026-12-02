@@ -4,3 +4,4 @@ conf/
 *.db
 *.db-*
 *.log
+local_archive/
