@@ -1,10 +1,11 @@
 name: Daily 0DTE Options Market Data Collector
 
 on:
-  schedule:
-    # Runs Monday to Friday at 21:15 UTC (16:15 US/Eastern after market close, 06:15 KST next morning)
-    - cron: '15 21 * * 1-5'
-  workflow_dispatch: # Allows manual trigger from GitHub Actions web tab anytime
+  # Schedule disabled (2026-12-02, DEV_LOG ERR-001): without a verified Webull token the
+  # cloud run fell back to MOCK data. Real data is now pushed by the local EOD_COLLECT.bat.
+  # schedule:
+  #   - cron: '15 21 * * 1-5'
+  workflow_dispatch: # Manual run only (produces MOCK data unless Webull secrets + token work)
 
 permissions:
   contents: write

@@ -1,144 +1,104 @@
 {
-  "updated_at": 1796119013.9907837,
+  "updated_at": 1796179930.638423,
   "symbols": {
     "SPX": [
       {
         "ymd": "2026-12-01",
-        "count": 75,
-        "spot_low": 5983.98,
-        "spot_high": 6029.87,
+        "count": 78,
+        "spot_low": 7354.3,
+        "spot_high": 7416.13,
         "file": "SPX/2026-12-01.json",
-        "csv": "SPX/2026-12-01.csv"
+        "csv": "SPX/2026-12-01.csv",
+        "md": "SPX/2026-12-01.md",
+        "src": "Webull 5분봉 체결가",
+        "min_spot": 7354.3,
+        "max_spot": 7416.13
+      },
+      {
+        "ymd": "2026-11-30",
+        "count": 78,
+        "spot_low": 7314.02,
+        "spot_high": 7367.09,
+        "file": "SPX/2026-11-30.json",
+        "csv": "SPX/2026-11-30.csv",
+        "md": "SPX/2026-11-30.md",
+        "src": "Webull 5분봉 체결가",
+        "min_spot": 7314.02,
+        "max_spot": 7367.09
       },
       {
         "ymd": "2026-11-27",
-        "count": 75,
-        "spot_low": 5983.98,
-        "spot_high": 6029.87,
+        "count": 42,
+        "spot_low": 7216.63,
+        "spot_high": 7299.16,
         "file": "SPX/2026-11-27.json",
-        "csv": "SPX/2026-11-27.csv"
-      },
-      {
-        "ymd": "2026-11-26",
-        "count": 75,
-        "spot_low": 5983.98,
-        "spot_high": 6029.87,
-        "file": "SPX/2026-11-26.json",
-        "csv": "SPX/2026-11-26.csv"
+        "csv": "SPX/2026-11-27.csv",
+        "md": "SPX/2026-11-27.md",
+        "src": "Webull 5분봉 체결가",
+        "min_spot": 7216.63,
+        "max_spot": 7299.16
       },
       {
         "ymd": "2026-11-25",
-        "count": 75,
-        "spot_low": 5983.98,
-        "spot_high": 6029.87,
+        "count": 78,
+        "spot_low": 6978.0,
+        "spot_high": 7194.12,
         "file": "SPX/2026-11-25.json",
-        "csv": "SPX/2026-11-25.csv"
-      },
-      {
-        "ymd": "2026-11-24",
-        "count": 75,
-        "spot_low": 5983.98,
-        "spot_high": 6029.87,
-        "file": "SPX/2026-11-24.json",
-        "csv": "SPX/2026-11-24.csv"
-      },
-      {
-        "ymd": "2026-11-20",
-        "count": 75,
-        "spot_low": 5983.98,
-        "spot_high": 6029.87,
-        "file": "SPX/2026-11-20.json",
-        "csv": "SPX/2026-11-20.csv"
-      },
-      {
-        "ymd": "2026-11-19",
-        "count": 75,
-        "spot_low": 5983.98,
-        "spot_high": 6029.87,
-        "file": "SPX/2026-11-19.json",
-        "csv": "SPX/2026-11-19.csv"
-      },
-      {
-        "ymd": "2026-11-18",
-        "count": 75,
-        "spot_low": 5983.98,
-        "spot_high": 6029.87,
-        "file": "SPX/2026-11-18.json",
-        "csv": "SPX/2026-11-18.csv"
-      },
-      {
-        "ymd": "2026-11-12",
-        "count": 75,
-        "spot_low": 5983.98,
-        "spot_high": 6029.87,
-        "file": "SPX/2026-11-12.json",
-        "csv": "SPX/2026-11-12.csv"
+        "csv": "SPX/2026-11-25.csv",
+        "md": "SPX/2026-11-25.md",
+        "src": "Webull 5분봉 체결가",
+        "min_spot": 6978.0,
+        "max_spot": 7194.12
       }
     ],
     "SPY": [
       {
         "ymd": "2026-12-01",
-        "count": 79,
-        "spot_low": 580.27,
-        "spot_high": 610.25,
+        "count": 78,
+        "spot_low": 733.9,
+        "spot_high": 740.07,
         "file": "SPY/2026-12-01.json",
-        "csv": "SPY/2026-12-01.csv"
+        "csv": "SPY/2026-12-01.csv",
+        "md": "SPY/2026-12-01.md",
+        "src": "Webull 5분봉 체결가",
+        "min_spot": 733.9,
+        "max_spot": 740.07
+      },
+      {
+        "ymd": "2026-11-30",
+        "count": 78,
+        "spot_low": 729.8,
+        "spot_high": 735.1,
+        "file": "SPY/2026-11-30.json",
+        "csv": "SPY/2026-11-30.csv",
+        "md": "SPY/2026-11-30.md",
+        "src": "Webull 5분봉 체결가",
+        "min_spot": 729.8,
+        "max_spot": 735.1
       },
       {
         "ymd": "2026-11-27",
-        "count": 79,
-        "spot_low": 579.86,
-        "spot_high": 610.14,
+        "count": 42,
+        "spot_low": 720.09,
+        "spot_high": 728.32,
         "file": "SPY/2026-11-27.json",
-        "csv": "SPY/2026-11-27.csv"
-      },
-      {
-        "ymd": "2026-11-26",
-        "count": 79,
-        "spot_low": 580.16,
-        "spot_high": 609.96,
-        "file": "SPY/2026-11-26.json",
-        "csv": "SPY/2026-11-26.csv"
+        "csv": "SPY/2026-11-27.csv",
+        "md": "SPY/2026-11-27.md",
+        "src": "Webull 5분봉 체결가",
+        "min_spot": 720.09,
+        "max_spot": 728.32
       },
       {
         "ymd": "2026-11-25",
-        "count": 79,
-        "spot_low": 579.98,
-        "spot_high": 610.15,
+        "count": 78,
+        "spot_low": 696.27,
+        "spot_high": 717.84,
         "file": "SPY/2026-11-25.json",
-        "csv": "SPY/2026-11-25.csv"
-      },
-      {
-        "ymd": "2026-11-24",
-        "count": 79,
-        "spot_low": 580.37,
-        "spot_high": 610.52,
-        "file": "SPY/2026-11-24.json",
-        "csv": "SPY/2026-11-24.csv"
-      },
-      {
-        "ymd": "2026-11-20",
-        "count": 79,
-        "spot_low": 580.75,
-        "spot_high": 610.55,
-        "file": "SPY/2026-11-20.json",
-        "csv": "SPY/2026-11-20.csv"
-      },
-      {
-        "ymd": "2026-11-19",
-        "count": 79,
-        "spot_low": 580.0,
-        "spot_high": 610.09,
-        "file": "SPY/2026-11-19.json",
-        "csv": "SPY/2026-11-19.csv"
-      },
-      {
-        "ymd": "2026-11-18",
-        "count": 79,
-        "spot_low": 580.03,
-        "spot_high": 610.39,
-        "file": "SPY/2026-11-18.json",
-        "csv": "SPY/2026-11-18.csv"
+        "csv": "SPY/2026-11-25.csv",
+        "md": "SPY/2026-11-25.md",
+        "src": "Webull 5분봉 체결가",
+        "min_spot": 696.27,
+        "max_spot": 717.84
       }
     ]
   }

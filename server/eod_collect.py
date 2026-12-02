@@ -8,9 +8,13 @@
 - 가격 = 5분봉 체결가(매수·매도 호가 아님). 그 시간대 거래가 없으면 직전 체결가로 채운다.
 - IV·그릭스는 체결가와 지수로 계산한 추정값이다.
 - 저장 위치: local_archive/<종목>/<날짜>.md (+ 원본 봉 .json). local_archive/ 는 Git에서 제외된다.
+- --publish: 같은 데이터를 docs/data/<종목>/<날짜>.json·.csv·.md + index.json 에도 저장 (웹 과거 리플레이용,
+  5분 간격). GitHub 업로드(commit·push)는 EOD_COLLECT.bat 이 한다.
 """
 import argparse
+import csv
 import datetime as dt
+import io
 import json
 import os
 import statistics
@@ -22,7 +26,10 @@ sys.path.insert(0, HERE)
 from collector import frames_to_markdown  # noqa: E402  (MD 양식 재사용)
 from server import WebullProvider, extract_items, is_market_day, load_env, ny_now  # noqa: E402
 
-OUT_DIR = os.path.join(os.path.abspath(os.path.join(HERE, "..")), "local_archive")
+ROOT = os.path.abspath(os.path.join(HERE, ".."))
+OUT_DIR = os.path.join(ROOT, "local_archive")
+DATA_DIR = os.path.join(ROOT, "docs", "data")
+SRC = "Webull 5분봉 체결가"
 SPECS = {"SPX": {"root": "SPXW", "step": 5, "etf": "SPY"}, "SPY": {"root": "SPY", "step": 1, "etf": "SPY"},
          "QQQ": {"root": "QQQ", "step": 1, "etf": "QQQ"}}
 BAR_SEC = 300  # 5분봉
@@ -105,7 +112,8 @@ def occ(root, ymd, cp, k):
     return f"{root}{ymd.replace('-', '')[2:]}{cp}{int(round(k * 1000)):08d}"
 
 
-def collect(prov, name, ymd, every_min, half, margin=8):
+def collect(prov, name, ymd, half, margin=8):
+    """정규장 5분봉 전부 → 프레임 목록(각 시각 ATM ±half 행사가). subset()으로 간격·범위를 줄인다."""
     spec = SPECS[name]
     root, step = spec["root"], spec["step"]
     t0, t1 = session_window(ymd)
@@ -119,6 +127,8 @@ def collect(prov, name, ymd, every_min, half, margin=8):
     strikes = [round(k_lo + i * step, 3) for i in range(int((k_hi - k_lo) / step) + 1)]
     syms = [occ(root, ymd, cp, k) for k in strikes for cp in ("C", "P")]
     bars = option_bars(prov, syms, t0, t1)
+    if not any(bars.values()):  # 만기 지난 지 오래된 계약은 Webull이 봉을 주지 않음 → 빈 파일 저장 금지
+        raise RuntimeError(f"{ymd} 옵션 봉 0개 (Webull 보존 기간 지남 또는 휴장)")
 
     times = sorted(etf)
     # 체결가 앞값 채우기 + 누적 거래량
@@ -149,8 +159,6 @@ def collect(prov, name, ymd, every_min, half, margin=8):
 
     frames = []
     for ts in times:
-        if (ts + BAR_SEC - t0) % (every_min * 60) != 0 and ts != times[-1]:
-            continue
         spot = round(etf[ts][0] * ratio, 2)
         atm = round(spot / step) * step
         px, vv = filled[ts]
@@ -165,7 +173,62 @@ def collect(prov, name, ymd, every_min, half, margin=8):
         # 봉 시작 시각 → 봉이 끝난 시각으로 표기
         frames.append({"ts": ts + BAR_SEC, "spot": spot, "expiry": ymd, "rows": rows})
     return frames, {"ratio": round(ratio, 5), "strikes": [strikes[0], strikes[-1]], "symbols": len(syms),
-                    "with_bars": sum(1 for s in syms if bars.get(s))}, bars
+                    "with_bars": sum(1 for s in syms if bars.get(s)), "t0": t0, "step": step}, bars
+
+
+def subset(frames, t0, every_min, half, step):
+    """every_min 분 간격(마지막 시각은 항상 포함), ATM ±half 행사가만."""
+    out = []
+    for i, fr in enumerate(frames):
+        if (fr["ts"] - t0) % (every_min * 60) and i != len(frames) - 1:
+            continue
+        atm = round(fr["spot"] / step) * step
+        rows = [r for r in fr["rows"] if abs(int(r["symbol"][-8:]) / 1000 - atm) <= half * step + 1e-9]
+        out.append({**fr, "rows": rows})
+    return out
+
+
+def rows_csv(frames):
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\n")
+    w.writerow(["timestamp", "ny_time", "spot", "symbol", "strike", "cp", "last", "volume"])
+    for fr in frames:
+        t_ny = ny_now(fr["ts"]).strftime("%Y-%m-%d %H:%M:%S")
+        for r in fr["rows"]:
+            s = r["symbol"]
+            w.writerow([fr["ts"], t_ny, fr["spot"], s, int(s[-8:]) / 1000, s[-9], r["last"], r["volume"]])
+    return ("﻿" + buf.getvalue()).encode("utf-8")
+
+
+def publish(name, ymd, frames, md, data_dir=DATA_DIR):
+    """웹 리플레이용 docs/data 저장 (collector.run_collection 과 같은 파일·index 형식)."""
+    folder = os.path.join(data_dir, name)
+    os.makedirs(folder, exist_ok=True)
+    out = [{"id": i, "ts": fr["ts"], "ymd": ymd, "symbol": name, "expiry": fr["expiry"], "spot": fr["spot"],
+            "src": SRC, "rows": fr["rows"]} for i, fr in enumerate(frames)]
+    rel = {k: f"{name}/{ymd}.{k}" for k in ("json", "csv", "md")}
+    with open(os.path.join(data_dir, rel["json"]), "w", encoding="utf-8", newline="\n") as f:
+        json.dump({"symbol": name, "ymd": ymd, "source": SRC, "frames": out}, f, ensure_ascii=False, separators=(",", ":"))
+    with open(os.path.join(data_dir, rel["csv"]), "wb") as f:
+        f.write(rows_csv(frames))
+    with open(os.path.join(data_dir, rel["md"]), "w", encoding="utf-8", newline="\n") as f:
+        f.write(md)
+    idx_path = os.path.join(data_dir, "index.json")
+    try:
+        with open(idx_path, encoding="utf-8") as f:
+            index = json.load(f)
+    except (OSError, ValueError):
+        index = {"symbols": {}}
+    spots = [fr["spot"] for fr in frames]
+    entries = [e for e in index.setdefault("symbols", {}).get(name, []) if e.get("ymd") != ymd]
+    lo, hi = round(min(spots), 2), round(max(spots), 2)
+    entries.append({"ymd": ymd, "count": len(frames), "spot_low": lo, "spot_high": hi, "min_spot": lo, "max_spot": hi,
+                    "file": rel["json"], "csv": rel["csv"], "md": rel["md"], "src": SRC})
+    index["symbols"][name] = sorted(entries, key=lambda e: e["ymd"], reverse=True)
+    index["updated_at"] = dt.datetime.now(dt.timezone.utc).timestamp()
+    with open(idx_path, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(index, f, ensure_ascii=False, indent=2)
+    return folder
 
 
 def main():
@@ -175,6 +238,8 @@ def main():
     ap.add_argument("--every", type=int, default=15, help="MD 표 간격(분, 5의 배수)")
     ap.add_argument("--half", type=int, default=10, help="시각마다 ATM ± 몇 개 행사가")
     ap.add_argument("--out", default=OUT_DIR)
+    ap.add_argument("--publish", action="store_true", help="docs/data 에도 저장 (웹 리플레이·GitHub 업로드용)")
+    ap.add_argument("--pub-half", type=int, default=15, help="docs/data 프레임의 ATM ± 행사가 수 (5분 간격)")
     args = ap.parse_args()
     if args.every % 5:
         ap.error("--every 는 5의 배수")
@@ -188,13 +253,14 @@ def main():
             print(f"[{name}] 지원 안 함 (가능: {', '.join(SPECS)})")
             continue
         try:
-            frames, info, bars = collect(prov, name, ymd, args.every, args.half)
+            frames, info, bars = collect(prov, name, ymd, max(args.half, args.pub_half))
         except Exception as e:  # noqa: BLE001
             print(f"[{name}] {ymd} 실패: {e}")
             continue
         folder = os.path.join(args.out, name)
         os.makedirs(folder, exist_ok=True)
-        md = frames_to_markdown(name, ymd, frames)
+        md_frames = subset(frames, info["t0"], args.every, args.half, info["step"])
+        md = frames_to_markdown(name, ymd, md_frames)
         md = md.replace("\n\n", f"\n> 출처: Webull 5분봉 체결가(호가 아님), IV·그릭스는 체결가 기준 추정 · 지수 환산비 {info['ratio']} · "
                                 f"행사가 {info['strikes'][0]}~{info['strikes'][1]} 중 체결 있는 계약 {info['with_bars']}/{info['symbols']}\n\n", 1)
         with open(os.path.join(folder, f"{ymd}.md"), "w", encoding="utf-8", newline="\n") as f:
@@ -202,7 +268,10 @@ def main():
         raw = {s: {str(t): v for t, v in b.items()} for s, b in bars.items() if b}
         with open(os.path.join(folder, f"{ymd}.bars.json"), "w", encoding="utf-8") as f:
             json.dump({"symbol": name, "ymd": ymd, "info": info, "bars": raw}, f, separators=(",", ":"))
-        print(f"[{name}] {ymd} 저장: {len(frames)}개 시각, 체결 있는 계약 {info['with_bars']}/{info['symbols']} → {folder}")
+        if args.publish:
+            pub = subset(frames, info["t0"], 5, args.pub_half, info["step"])
+            print(f"[{name}] {ymd} docs/data 저장: {len(pub)}개 시각 → {publish(name, ymd, pub, md)}")
+        print(f"[{name}] {ymd} 저장: {len(md_frames)}개 시각, 체결 있는 계약 {info['with_bars']}/{info['symbols']} → {folder}")
         ok += 1
     sys.exit(0 if ok else 1)
 

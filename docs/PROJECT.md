@@ -14,8 +14,8 @@
 | --- | --- | --- | --- | --- |
 | F-001 | Webull 실시간 옵션 체인·그릭스 서버 및 자동 녹화 | `server/server.py`, `server/collector.py` | OPRA 시세 폴링·핫캐시·로컬 SQLite(`server/history.db`) 녹화 | 미검증 |
 | F-002 | GitHub Pages 대시보드·리플레이·MD 내보내기 | `docs/index.html`, `docs/app.js`, `docs/style.css` | 차트·어드바이저·그릭스 체인·과거 리플레이·전일 그릭스 Markdown 내보내기 | 미검증 |
-| F-003 | GitHub Actions 일일 자동 수집 | `.github/workflows/daily_collect.yml` | 평일 미 장 마감 후 `docs/data/` 자동 수집·커밋·푸시 | 실패 (MOCK 데이터, DEV_LOG ERR-001) |
-| F-004 | 전일 0DTE Markdown 로컬 수집 (매일 10:00) | `server/eod_collect.py`, `EOD_COLLECT.bat`, 작업 스케줄러 `Zeroday EOD Markdown` | Webull 과거 5분봉 → `local_archive/<종목>/<날짜>.md` (Git 제외, 이 PC 전용) | 통과 (2026-12-02) |
+| F-003 | GitHub Actions 일일 자동 수집 | `.github/workflows/daily_collect.yml` | 예약 실행 중지(수동 실행만), 실데이터 업로드는 F-004가 대체 | 중지 (DEV_LOG ERR-001·DEC-002) |
+| F-004 | 전일 0DTE Markdown 로컬 수집 (매일 10:00) | `server/eod_collect.py`, `EOD_COLLECT.bat`, 작업 스케줄러 `Zeroday EOD Markdown` | Webull 과거 5분봉 → `local_archive/<종목>/<날짜>.md` (Git 제외) + `docs/data/` 웹 리플레이 데이터 GitHub push | 통과 (2026-12-02) |
 
 ## 3. 디자인
 
